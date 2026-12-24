@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Spinning Mist</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background:
+        radial-gradient(620px 320px at 86% 8%, rgba(0, 152, 255, .18), transparent 62%),
+        radial-gradient(500px 320px at 8% 100%, rgba(78, 201, 176, .09), transparent 60%),
+        #0b1420;
+      color: #d7e3ef; font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      overflow: hidden; -webkit-app-region: drag; user-select: none;
+    }
+    .grid {
+      position: fixed; inset: 0; opacity: .4; pointer-events: none;
+      background-image: linear-gradient(rgba(86, 156, 214, .08) 1px, transparent 1px), linear-gradient(90deg, rgba(86, 156, 214, .08) 1px, transparent 1px);
+      background-size: 34px 34px;
+    }
+    .topline { position: fixed; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, #0e639c, #00a8ff, #4ec9b0); }
+    .shell { position: relative; height: 100%; padding: 42px 48px 34px; display: flex; flex-direction: column; justify-content: space-between; }
+    .brand { display: flex; align-items: center; gap: 16px; }
+    .logo { width: 66px; height: 66px; border-radius: 16px; overflow: hidden; background: #0a1422; box-shadow: 0 0 0 1px rgba(130, 215, 255, .35), 0 12px 34px rgba(0, 120, 200, .35); }
+    .logo img { width: 100%; height: 100%; display: block; }
+    h1 { margin: 0; font-size: 25px; font-weight: 650; letter-spacing: .4px; color: #f0f7ff; }
+    .sub { margin-top: 4px; color: #7f97ae; font-size: 12px; letter-spacing: 1.2px; font-family: Consolas, monospace; }
+    .mid { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-top: 12px; }
+    .headline { font-size: 19px; font-weight: 400; color: #e5eff8; margin-bottom: 10px; }
+    .headline b { color: #58c7ff; font-weight: 600; }
+    .bar { height: 4px; width: 100%; background: #1a2b3d; border-radius: 4px; overflow: hidden; margin: 16px 0 10px; }
+    .bar i { display: block; width: 38%; height: 100%; background: linear-gradient(90deg, #0e639c, #23b5ff, #4ec9b0); border-radius: 4px; animation: slide 1.7s ease-in-out infinite alternate; }
+    @keyframes slide { from { transform: translateX(-20%); } to { transform: translateX(190%); } }
+    #boot-status { min-height: 24px; color: #a9c6de; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+    #boot-status.error { color: #ffad9e; }
+    .steps { display: flex; flex-wrap: wrap; gap: 8px 18px; color: #65819b; font-size: 11.5px; margin-top: 10px; }
+    .steps span { display: inline-flex; align-items: center; gap: 5px; }
+    .steps i { width: 5px; height: 5px; border-radius: 50%; background: #4ec9b0; display: inline-block; }
+    .foot { display: flex; align-items: center; justify-content: space-between; color: #5e7b95; font-size: 11.5px; }
+    .foot b { color: #8fb7d5; font-weight: 500; font-family: Consolas, monospace; }
+    .quit { -webkit-app-region: no-drag; background: transparent; color: #8fb2cd; border: 1px solid #2c4b66; border-radius: 5px; padding: 5px 12px; font-size: 12px; cursor: pointer; }
+    .quit:hover { color: #fff; border-color: #4aa3d8; background: rgba(14, 99, 156, .25); }
+    #log { margin-top: 12px; max-height: 76px; overflow: hidden; color: #516d86; font-family: Consolas, monospace; font-size: 10.5px; line-height: 1.55; white-space: pre-wrap; }
+    .error-panel { display: none; margin-top: 12px; padding: 10px 12px; background: rgba(190, 45, 35, .14); border: 1px solid rgba(244, 135, 113, .45); border-radius: 5px; color: #ffc2b8; font-size: 12px; line-height: 1.65; -webkit-app-region: no-drag; user-select: text; white-space: pre-wrap; word-break: break-word; }
+    .error-panel.show { display: block; }
+  </style>
+</head>
+<body>
+  <div class="topline"></div>
+  <div class="grid"></div>
+  <div class="shell">
+    <div class="brand">
+      <div class="logo"><img src="assets/icon.svg" alt="Spinning Mist"></div>
+      <div>
+        <h1>Spinning Mist</h1>
+        <div class="sub">LLAMA-CCP // LOCAL NOVEL ENGINE</div>
+      </div>
+    </div>
+    <div class="mid">
+      <div class="headline">正在启动 <b>Spinning Mist</b>…</div>
+      <div class="bar"><i></i></div>
+      <div id="boot-status">正在准备本地创作服务…</div>
+      <div class="steps">
+        <span><i></i>打开项目库与工作台</span>
+        <span><i></i>本地模型按需启动（不阻塞启动）</span>
+        <span><i></i>无需联网</span>
+      </div>
+      <div id="log"></div>
+      <div class="error-panel" id="error-panel"></div>
+    </div>
+    <div class="foot">
+      <span>所有数据保存在本机 <b>projects/</b> · 无需联网</span>
+      <button class="quit" id="quit-btn" type="button">退出</button>
+    </div>
+  </div>
+  <script>
+    window.__boot = {
+      status(text, kind) {
+        const node = document.getElementById("boot-status");
+        node.textContent = text;
+        node.classList.toggle("error", kind === "error");
+        if (kind === "error") {
+          document.getElementById("error-panel").textContent = "启动失败：" + text;
+          document.getElementById("error-panel").classList.add("show");
+          document.querySelector(".bar").style.display = "none";
+        }
+      },
+      log(text) {
+        const node = document.getElementById("log");
+        node.textContent = (node.textContent + "\n" + text).trim().split("\n").slice(-4).join("\n");
+      }
+    };
+    document.getElementById("quit-btn").addEventListener("click", () => window.desktop?.quit());
+  </script>
+</body>
+</html>

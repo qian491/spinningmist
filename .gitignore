@@ -1,0 +1,22 @@
+# 安装包（GitHub Release 资产单独上传；仓库不保存 132MB exe）
+/安装包/*.exe
+
+# 运行与构建产物
+/dist/
+/build/
+/dist-installer/
+/源代码/build/
+/源代码/dist-installer/
+/models/
+*.gguf
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.generation-sandboxes/
+
+# 临时日志与测试产物（保留 logs/ 下的文档截图 PNG）
+*.log
+*.jsonl
+*.pid
+logs/_*.mjs

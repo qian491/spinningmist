@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spinning Mist</title>
+  <link rel="icon" type="image/svg+xml" href="/ide/icon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="seal"><img src="/ide/icon.svg" alt="Spinning Mist" style="width:100%;height:100%;display:block;border-radius:22%;object-fit:cover;"></div>
+      <div>
+    <h1>Spinning Mist</h1>
+        <p class="subtitle"><span class="subtitle-code">LOCAL NOVEL ENGINE</span> // 骰子推进 · 多角色即兴 · 自动向量记忆</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <span class="connection-pill"><i></i>LOCAL NODE</span>
+      <label class="project-picker">项目
+        <select id="project-select" aria-label="选择小说项目"></select>
+      </label>
+      <span id="model-badge" class="badge" title="当前主模型"></span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs" aria-label="功能页签">
+    <button type="button" class="tab-btn active" data-tab="library"><span class="tab-glyph">◈</span> 项目库</button>
+    <button type="button" class="tab-btn" data-tab="write">写作</button>
+    <button type="button" class="tab-btn" data-tab="relations">关系图</button>
+    <button type="button" class="tab-btn" data-tab="memory">长期记忆</button>
+    <button type="button" class="tab-btn" data-tab="timing">时间花费</button>
+    <button type="button" class="tab-btn" data-tab="settings">设定</button>
+  </nav>
+
+  <main>
+    <section id="tab-library" class="tab-panel active">
+      <div class="library-shell">
+        <section class="lib-hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-dot"></span>PROJECT NEXUS <span class="eyebrow-sep">//</span> 本地小说项目库</div>
+            <h2><span class="grad">创作项目矩阵</span><span class="hero-version">NODE_LIBRARY / V0.2</span></h2>
+            <p>管理你的全部世界：从模板创建新作、克隆世界观、收藏与标签分类、归档与恢复。章节、角色、关系、向量记忆与耗时数据实时汇总。</p>
+            <div class="hero-actions">
+              <button type="button" id="open-create-modal" class="primary-btn compact">+ 新建项目</button>
+              <button type="button" id="library-refresh-btn" class="ghost-btn compact">↻ 重新扫描</button>
+              <span class="view-switch">
+                <button type="button" id="library-view-grid" class="icon-toggle active" title="网格视图" aria-label="网格视图">▦</button>
+                <button type="button" id="library-view-list" class="icon-toggle" title="列表视图" aria-label="列表视图">☰</button>
+              </span>
+            </div>
+            <div class="system-strip">
+              <span><i class="sys-dot"></i>生成引擎 <b id="lib-primary-model">—</b></span>
+              <span><i class="sys-dot"></i>向量引擎 <b id="lib-embedding-model">—</b></span>
+              <span><i class="sys-dot"></i>存储 <b>LOCAL / PRIVATE</b></span>
+              <span>SCAN <b id="lib-scan-time">—</b></span>
+            </div>
+          </div>
+          <div class="lib-stats" id="lib-stats"></div>
+        </section>
+
+        <section class="lib-toolbar">
+          <div class="lib-search">
+            <span class="search-glyph">⌕</span>
+            <input id="library-search" type="text" placeholder="搜索标题、设定、角色、标签…" autocomplete="off">
+          </div>
+          <div class="lib-filters" id="library-filters">
+            <button type="button" class="chip active" data-filter="all">全部 <span id="count-all"></span></button>
+            <button type="button" class="chip" data-filter="writing">连载中 <span id="count-writing"></span></button>
+            <button type="button" class="chip" data-filter="empty">待开篇 <span id="count-empty"></span></button>
+            <button type="button" class="chip" data-filter="favorite">收藏 <span id="count-favorite"></span></button>
+            <button type="button" class="chip" data-filter="archived">归档 <span id="count-archived"></span></button>
+          </div>
+          <label class="lib-sort">排序
+            <select id="library-sort">
+              <option value="updated">最近更新</option>
+              <option value="created">创建时间</option>
+              <option value="rounds">章节数</option>
+              <option value="words">字数</option>
+              <option value="title">标题 A→Z</option>
+            </select>
+          </label>
+        </section>
+
+        <div id="library-grid" class="library-grid"></div>
+        <div id="library-empty" class="library-empty hidden"></div>
+      </div>
+    </section>
+
+    <section id="tab-write" class="tab-panel">
+      <div class="write-grid">
+        <article class="panel reader-panel">
+          <header class="panel-head">
+            <div>
+              <h2 id="book-title">加载中…</h2>
+              <p id="book-stats" class="muted"></p>
+            </div>
+            <span id="premise" class="premise"></span>
+          </header>
+          <div id="reader" class="reader">
+    <div class="empty">正在连接 Spinning Mist…</div>
+          </div>
+        </article>
+
+        <aside class="control-column">
+          <section class="panel controls">
+            <header class="panel-head">
+              <h2 id="write-panel-title">推进下一章</h2>
+              <span id="next-round-badge" class="pill"></span>
+            </header>
+            <div id="chapter-progress-box" class="chapter-progress-box hidden"></div>
+            <label for="note-input" class="field-label">导演指示（可选）</label>
+            <textarea id="note-input" rows="3" placeholder="例如：让沈砚开始怀疑白鹭，但不要立刻撕破脸。"></textarea>
+            <div class="dice-head">
+              <label class="switch" for="manual-dice-toggle">
+                <input type="checkbox" id="manual-dice-toggle">
+                <span class="switch-track"></span>
+                手动指定骰子点数
+              </label>
+              <button type="button" id="dice-clear" class="tiny-btn">恢复全自动</button>
+            </div>
+            <div id="dice-panel" class="dice-grid disabled">
+              <label>事件类别
+                <select id="dice-category"><option value="">自动</option></select>
+              </label>
+              <label>事件卡
+                <select id="dice-card"><option value="">自动</option></select>
+              </label>
+              <label>结局骰 d6
+                <select id="dice-outcome"><option value="">自动</option></select>
+              </label>
+              <label>剧情分支
+                <select id="dice-branch"><option value="">自动</option></select>
+              </label>
+            </div>
+            <p class="hint" id="dice-hint">关闭开关时全部由随机数决定；打开后仅覆盖你选中的骰子，其余仍自动掷出，并在记录中标记“手动”。</p>
+            <button type="button" id="generate-btn" class="primary-btn">生成下一章</button>
+            <div class="quick-actions">
+              <button type="button" id="export-md" class="ghost-btn">导出 Markdown</button>
+              <button type="button" id="export-txt" class="ghost-btn">导出 TXT</button>
+            </div>
+            <div id="error-box" class="error-box hidden"></div>
+          </section>
+
+          <section class="panel stream-panel">
+            <header class="panel-head">
+              <h2>逐 token 流式现场</h2>
+              <span id="stream-status" class="status-pill idle">空闲</span>
+            </header>
+            <div id="stream-log" class="stream-log">
+              <div class="stream-empty">点击“生成下一章”后，导演构思、角色表演、旁白成文、关系评估的 token 会按阶段实时出现在这里。</div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-relations" class="tab-panel">
+      <div class="panel">
+        <header class="panel-head wrap-head">
+          <div>
+            <h2>多人关系数值图</h2>
+            <p class="muted">数值范围 −100 到 100：越高越强烈；负数表示不信任 / 疏远 / 对抗。线条越粗，绝对值越大。</p>
+          </div>
+          <div class="segmented" id="dim-tabs">
+            <button type="button" data-dim="trust" class="active">信任</button>
+            <button type="button" data-dim="affinity">好感 / 亲近</button>
+            <button type="button" data-dim="tension">张力 / 对抗</button>
+            <button type="button" data-dim="overview">三值总览</button>
+          </div>
+        </header>
+        <div class="relations-grid">
+          <div id="relation-graph" class="graph-wrap"></div>
+          <div id="relation-legend" class="legend"></div>
+        </div>
+        <h3>全部关系与最近变化</h3>
+        <div id="relation-table-wrap" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section id="tab-memory" class="tab-panel">
+      <div class="panel">
+        <header class="panel-head wrap-head">
+          <div>
+            <h2>角色长期记忆向量库</h2>
+            <p class="muted">每章生成完成后<b>自动</b>把正文与角色表演切块，用 bge-m3 嵌入并写入向量库；演员只检索自己见证过的旧事，写入提示词作为长期记忆。右侧按钮只用于给旧版本生成的历史章节补建索引。</p>
+          </div>
+          <span id="memory-stats" class="badge"></span>
+        </header>
+        <div class="memory-toolbar">
+          <input id="memory-query" type="text" placeholder="用自然语言检索，例如：怀表、旧报纸、封死的暗道……">
+          <select id="memory-character" aria-label="角色视角"></select>
+          <select id="memory-topk" aria-label="返回数量">
+            <option value="3">Top 3</option>
+            <option value="5" selected>Top 5</option>
+            <option value="10">Top 10</option>
+          </select>
+          <button type="button" id="memory-search-btn" class="primary-btn">语义检索</button>
+          <button type="button" id="memory-index-btn" class="ghost-btn" title="新章节会自动入库；这个按钮只给尚未入库的历史章节补建索引">给旧章节补建索引</button>
+        </div>
+        <div id="memory-note" class="hint"></div>
+        <div id="memory-results" class="memory-results"></div>
+      </div>
+    </section>
+
+    <section id="tab-timing" class="tab-panel">
+      <div class="panel">
+        <header class="panel-head wrap-head">
+          <div>
+            <h2>时间花在哪里</h2>
+            <p class="muted">每次模型 / 向量调用按阶段计时；llama.cpp 返回的 prompt_ms 与 predicted_ms 拆出提示处理、生成，其余归为本地开销。模型加载时间不计入调用计时。</p>
+          </div>
+          <span id="timing-summary" class="badge"></span>
+        </header>
+        <div id="chapter-time" class="cards-row"></div>
+        <div class="table-wrap">
+          <table id="timing-table" class="data-table">
+            <thead>
+              <tr><th>阶段</th><th>调用</th><th>总耗时(s)</th><th>占比</th><th>平均(s)</th><th>输入 tok</th><th>输出 tok</th><th>提示处理(s)</th><th>生成(s)</th><th>其他开销(s)</th><th>模型</th></tr>
+            </thead>
+            <tbody id="timing-body"></tbody>
+          </table>
+        </div>
+        <h3>按章节的实际墙钟耗时</h3>
+        <div id="round-wall" class="cards-row"></div>
+      </div>
+    </section>
+
+    <section id="tab-settings" class="tab-panel">
+      <div class="panel">
+        <header class="panel-head wrap-head">
+          <div>
+            <h2>设定编辑</h2>
+            <p class="muted">直接编辑 JSON；保存前会在临时目录中做完整校验（JSON 格式、角色引用、事件牌堆、关系数值等）。</p>
+          </div>
+          <div class="segmented" id="editor-tabs">
+            <button type="button" data-file="world.json" class="active">world.json</button>
+            <button type="button" data-file="characters.json">characters.json</button>
+            <button type="button" data-file="relations.json">relations.json</button>
+            <button type="button" data-file="settings.json">settings.json</button>
+          </div>
+        </header>
+        <textarea id="editor-area" spellcheck="false" aria-label="设定文件内容"></textarea>
+        <div class="editor-actions">
+          <button type="button" id="editor-save" class="primary-btn">保存并校验</button>
+          <span id="editor-status" class="hint"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="presentation">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow" id="modal-eyebrow">NEW PROJECT</span>
+          <h3 id="modal-title">新建项目</h3>
+        </div>
+        <button type="button" id="modal-close" class="icon-btn" aria-label="关闭">✕</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

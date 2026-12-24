@@ -1,0 +1,85 @@
+{
+  "llm": {
+    "base_url": "http://127.0.0.1:18090/v1",
+    "model": "llama31-8b",
+    "mode": "chat",
+    "auto_start": true,
+    "engine_path": "D:\\DeepSeek\\engine\\cpu\\llama-server.exe",
+    "model_path": "D:\\DeepSeek\\models\\Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+    "server": {
+      "threads": 8,
+      "ctx_size": 8192,
+      "parallel": 1,
+      "startup_timeout_seconds": 150,
+      "extra_args": [
+        "--no-webui",
+        "--no-warmup",
+        "--log-colors",
+        "off"
+      ]
+    },
+    "api_key": "",
+    "api_key_env": "LLAMA_API_KEY",
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "top_k": 40,
+    "min_p": 0.05,
+    "repeat_penalty": 1.12,
+    "timeout_seconds": 420,
+    "max_retries": 1,
+    "extra_body": {},
+    "prompt_format": "chatml",
+    "max_tokens": {
+      "director": 420,
+      "actor": 220,
+      "narrator": 500,
+      "summary": 260,
+      "description": 300,
+      "relations": 240
+    }
+  },
+  "generation": {
+    "options_count": 3,
+    "actors_per_round": 2,
+    "recent_rounds": 1,
+    "words_per_round": 110,
+    "dialogue_per_actor": 65,
+    "description_chars": 90,
+    "summary_max_chars": 220,
+    "history_chars": 1200
+  },
+  "embedding": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:18092/v1",
+    "model": "bge-m3",
+    "engine_path": "D:\\DeepSeek\\engine\\cpu\\llama-server.exe",
+    "model_path": "D:\\DeepSeek\\models\\bge-m3-Q8_0.gguf",
+    "auto_start": true,
+    "api_key": "",
+    "api_key_env": "LLAMA_EMBEDDING_API_KEY",
+    "timeout_seconds": 120,
+    "batch_size": 16,
+    "startup_timeout_seconds": 90,
+    "threads": 8
+  },
+  "features": {
+    "relations": true,
+    "relations_llm": false,
+    "memory": true,
+    "memory_top_k": 3,
+    "relationship_max_delta": 12
+  },
+  "routing": {
+    "director": "primary",
+    "actor": "primary",
+    "narrator": "primary",
+    "description": "primary",
+    "summary": "primary",
+    "relations": "primary"
+  },
+  "shorthand": {
+    "name_abbreviation_rule": "姓名拼音首字母；首字母冲突顺延到下一个未用字母；26 个单字母用完后用 AA、AB、AC…；已有角色代号保持稳定",
+    "name_abbreviation_source": "shorthand.json",
+    "use_name_abbreviations_in_console": true
+  }
+}

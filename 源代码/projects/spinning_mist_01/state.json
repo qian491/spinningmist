@@ -1,0 +1,575 @@
+{
+  "version": 1,
+  "seed": 20261224,
+  "summary": "已有前情提要：无\n新增章节：一只没有主人的黄铜怀表出现在钟楼广场的石阶上，表盖内侧刻字：“别让它敲第十三下。”\n白鹭站在钟楼广场的石阶上，注视着水泥封死的入口。顾潮兄似乎被钟声惊吓到了，他站在渡鸦社旧仓库外侧的水泥封死入口前，工具放在脚边。他手指摸了摸工具袋里的螺丝钉和锤子，不动声色地观察周围是否有人窥探。",
+  "summary_upto_round": 1,
+  "rounds": [
+    {
+      "number": 1,
+      "seed": "20261224:1",
+      "rolls": [
+        {
+          "kind": "event_category",
+          "label": "事件类别",
+          "notation": "1d4",
+          "roll": 1,
+          "result": "异兆",
+          "manual": true
+        },
+        {
+          "kind": "event_card",
+          "label": "事件卡",
+          "notation": "1d6",
+          "roll": 2,
+          "result": "一只没有主人的黄铜怀表出现在钟楼广场的石阶上，在钟声里自己倒着走，表盖内侧多出一行极细的刻字：“别让它敲第十三下。”",
+          "manual": true
+        },
+        {
+          "kind": "outcome",
+          "label": "结局骰",
+          "notation": "1d6",
+          "roll": 6,
+          "result": "局势升温",
+          "description": "有人取得明显进展或占得先机，但冲突因此公开化，或逼近不可挽回的临界点。",
+          "manual": true
+        },
+        {
+          "kind": "cast",
+          "label": "出场角色（随机第 1 席）",
+          "notation": "加权抽取",
+          "roll": 8.0877,
+          "total_weight": 9.0,
+          "candidates": [
+            "林雾",
+            "沈砚",
+            "顾潮",
+            "白鹭"
+          ],
+          "weights": {
+            "林雾": 3.0,
+            "沈砚": 2.0,
+            "顾潮": 2.0,
+            "白鹭": 2.0
+          },
+          "forced": false,
+          "result": "白鹭"
+        },
+        {
+          "kind": "cast",
+          "label": "出场角色（随机第 2 席）",
+          "notation": "加权抽取",
+          "roll": 6.6159,
+          "total_weight": 7.0,
+          "candidates": [
+            "林雾",
+            "沈砚",
+            "顾潮"
+          ],
+          "weights": {
+            "林雾": 3.0,
+            "沈砚": 2.0,
+            "顾潮": 2.0
+          },
+          "forced": false,
+          "result": "顾潮"
+        },
+        {
+          "kind": "branch",
+          "label": "剧情分支",
+          "notation": "1d3",
+          "roll": 2,
+          "result": "顾潮发现渡鸦社旧仓库外侧水泥封死的入口，他知道自己是唯一能打开这个密室的人。他犹豫了一会儿，然后取出工具开始拆除水泥，不断警惕周围是否有人窥探。然而，钟声突然响起，他不得不暂时停下手脚。",
+          "manual": true
+        }
+      ],
+      "event": {
+        "category": "异兆",
+        "text": "一只没有主人的黄铜怀表出现在钟楼广场的石阶上，在钟声里自己倒着走，表盖内侧多出一行极细的刻字：“别让它敲第十三下。”"
+      },
+      "outcome": {
+        "roll": 6,
+        "name": "局势升温",
+        "description": "有人取得明显进展或占得先机，但冲突因此公开化，或逼近不可挽回的临界点。"
+      },
+      "cast": [
+        "白鹭",
+        "顾潮"
+      ],
+      "options": [
+        "白鹭前往钟楼广场，见到黄铜怀表倒着走，并且有极细的刻字：别让它敲第十三下。她试图了解这句话的含义，认为它可能与钟楼有关，但也担心这是一个陷阱。随后，她悄悄离开广场，留下了疑虑。",
+        "顾潮发现渡鸦社旧仓库外侧水泥封死的入口，他知道自己是唯一能打开这个密室的人。他犹豫了一会儿，然后取出工具开始拆除水泥，不断警惕周围是否有人窥探。然而，钟声突然响起，他不得不暂时停下手脚。",
+        "白鹭和顾潮在钟楼广场相遇，白鹭看到顾潮拿着工具，问他是什么时候发现这东西的。他有些警惕地回答说自己只是在路上走过，看见了石阶上的表。白鹭则告诉他，她是来看钟声的，并且注意到表上的刻字。她们之间形成了一种奇怪的共鸣，互相留下了悬念。"
+      ],
+      "chosen_index": 2,
+      "direction": "顾潮发现渡鸦社旧仓库外侧水泥封死的入口，他知道自己是唯一能打开这个密室的人。他犹豫了一会儿，然后取出工具开始拆除水泥，不断警惕周围是否有人窥探。然而，钟声突然响起，他不得不暂时停下手脚。",
+      "user_note": "",
+      "manual_dice": {
+        "event_category": 1,
+        "event_card": 2,
+        "outcome": 6,
+        "branch": 2
+      },
+      "dialogue": [
+        {
+          "character": "白鹭",
+          "text": "\"钟声已经响起，顾潮兄似乎被它惊吓到了吗？\" 我的声音柔和地传递着温暖和关切，一只手轻抚银铃在腕间跳动，我的眼睛注视着他。他站在渡鸦社旧仓库外侧的水泥封死入口前，工具放在脚边，看起来似乎在等待什么。我慢慢走近了。"
+        },
+        {
+          "character": "顾潮",
+          "text": "\"哎，白鹭姐，你不怕钟声响起的吗？\" 我说着，看向她，然后又看回水泥封死的入口，手指摸了摸工具袋里的螺丝钉和锤子，不动声色地观察周围是否有人窥探。"
+        }
+      ],
+      "prose": "白鹭站在钟楼广场的石阶上，视线注视着水泥封死的入口。顾潮兄似乎被钟声惊吓到了吗？她的银灰色长发一丝不乱地盘在脑后，她常穿素白长袍，眼尾有一抹很淡的红。她的手轻抚银铃在腕间跳动。她的眼睛注视着他。他站在渡鸦社旧仓库外侧的水泥封死入口前，工具放在脚边，看起来似乎在等待什么。\n\n\"哎，白鹭姐，你不怕钟声响起的吗？\" 顾潮说着，看向她，然后又看回水泥封死的入口。他的栗色卷发被海风吹得乱糟糟，他的鼻梁上有几颗雀斑。他旧呢子短斗篷的肩头磨得发亮，脖子上挂着一枚缺角的铜哨。他手指摸了摸工具袋里的螺丝钉和锤子，不动声色地观察周围是否有人窥探。"
+    },
+    {
+      "number": 2,
+      "seed": "20261224:2",
+      "rolls": [
+        {
+          "kind": "event_category",
+          "label": "事件类别",
+          "notation": "1d4",
+          "roll": 2,
+          "result": "关系",
+          "manual": false
+        },
+        {
+          "kind": "event_card",
+          "label": "事件卡",
+          "notation": "1d6",
+          "roll": 6,
+          "result": "沈砚收到上级密令：若钟声在归钟礼前停下，就封存所有相关档案，并把他手上正在查的人调离雾港。",
+          "manual": false
+        },
+        {
+          "kind": "outcome",
+          "label": "结局骰",
+          "notation": "1d6",
+          "roll": 2,
+          "result": "得手留痕",
+          "description": "角色达成眼前的小目标，但必须付出代价、留下把柄，或引来更麻烦的注视。",
+          "manual": false
+        },
+        {
+          "kind": "cast",
+          "label": "出场角色（事件卡点名）",
+          "notation": "事件点名",
+          "roll": null,
+          "forced": true,
+          "result": "沈砚"
+        },
+        {
+          "kind": "cast",
+          "label": "出场角色（随机第 2 席）",
+          "notation": "加权抽取",
+          "roll": 4.9277,
+          "total_weight": 7.0,
+          "candidates": [
+            "林雾",
+            "顾潮",
+            "白鹭"
+          ],
+          "weights": {
+            "林雾": 3.0,
+            "顾潮": 2.0,
+            "白鹭": 2.0
+          },
+          "forced": false,
+          "result": "顾潮"
+        },
+        {
+          "kind": "branch",
+          "label": "剧情分支",
+          "notation": "1d3",
+          "roll": 2,
+          "result": "顾潮趁沈砚离开时潜入渡鸦社旧仓库，试图找到废弃运煤暗道入口；他用铁锤敲碎水泥封死的门，发现黑漆漆的空隙和一根铁丝。",
+          "manual": false
+        }
+      ],
+      "event": {
+        "category": "关系",
+        "text": "沈砚收到上级密令：若钟声在归钟礼前停下，就封存所有相关档案，并把他手上正在查的人调离雾港。"
+      },
+      "outcome": {
+        "roll": 2,
+        "name": "得手留痕",
+        "description": "角色达成眼前的小目标，但必须付出代价、留下把柄，或引来更麻烦的注视。"
+      },
+      "cast": [
+        "沈砚",
+        "顾潮"
+      ],
+      "options": [
+        "沈砚收到上级密令，决定在钟楼广场调查时留下手印，让港务厅有理由封存相关档案；他轻叩水泥封条，留下一枚指纹后离开，留下顾潮疑惑的眼神。",
+        "顾潮趁沈砚离开时潜入渡鸦社旧仓库，试图找到废弃运煤暗道入口；他用铁锤敲碎水泥封死的门，发现黑漆漆的空隙和一根铁丝。",
+        "沈砚与顾潮在钟楼广场巧遇，沈砚要求顾潮带路去港务厅档案楼查阅钟楼历史；顾潮同意后突然加快脚步，似乎避开了什么。"
+      ],
+      "chosen_index": 2,
+      "direction": "顾潮趁沈砚离开时潜入渡鸦社旧仓库，试图找到废弃运煤暗道入口；他用铁锤敲碎水泥封死的门，发现黑漆漆的空隙和一根铁丝。",
+      "user_note": "",
+      "manual_dice": {},
+      "dialogue": [
+        {
+          "character": "沈砚",
+          "text": "我站在钟楼广场，注视着水泥封死的入口。这不是什么新鲜事儿，但今天似乎有些不同。顾潮兄似乎在等待什么，我不确定他是想干什么。我拨开长发，戴上银边眼镜，看向他，我的手指轻点工具袋里的螺丝钉和锤子。\n\n\"您来这里做什么?\" 顾潮问我，低头看了看工具，他的眼睛闪烁着好奇。"
+        },
+        {
+          "character": "顾潮",
+          "text": "\"沈砚大人，您来了，好啊！你知道吗？水泥封死的入口今天又开始发光了，我猜是因为昨天钟楼敲响时留下来的余晖。\" 顾潮说着，轻微地抬头看向沈砚，一边继续检查工具袋里的螺丝钉和锤子。他的手指抠着工具袋的口袋角，不动声色地观察沈砚是否有反应。"
+        }
+      ],
+      "prose": "沈砚站在钟楼广场的石阶上，注视着水泥封死的入口。顾潮兄似乎在等待什么，他拨开长发，戴上银边眼镜，看向他。\n\n\"您来这里做什么?\" 顾潮问道，低头看了看工具。他眼睛闪烁着好奇，手指抠着工具袋的口袋角，不动声色地观察沈砚是否有反应。\n\n沈砚的手指轻点工具袋里的螺丝钉和锤子，他的声音非常平稳。\"您知道吗？水泥封死的入口今天又开始发光了，我猜是因为昨天钟楼敲响时留下来的余晖。\"\n\n顾潮抬头看向沈砚，一边继续检查工具袋里的螺丝钉和锤子。他的手指抠着工具袋的口袋角，不动声色地观察沈砚是否有反应。\n\n\"您觉得这有什么关系?\" 顾潮问道，声音轻微地带了点好奇。",
+      "terrain": {
+        "id": "ter-5f5c2912eb",
+        "name": "钟楼石阶广场",
+        "archetype": "bell_tower",
+        "summary": "高耸的钟楼俯压着圆形石阶广场，塔身砖缝里渗着水痕，四散的石墩与灯柱围出压迫感极强的空地。 此刻是暮色黄昏，能见度较低，远景被雾切成剪影；空气带着凉意与水汽。地标：倾斜的钟楼尖顶；地形危险：摇摇欲坠的旧梁。",
+        "candidates": [
+          {
+            "id": "bell_tower",
+            "name": "钟楼石阶广场",
+            "keywords": [
+              "钟楼",
+              "钟",
+              "广场",
+              "石阶",
+              "钟声"
+            ],
+            "score": 8,
+            "reason": "前文关键词命中"
+          },
+          {
+            "id": "wasteland",
+            "name": "未定之境",
+            "keywords": [],
+            "score": 0,
+            "reason": "骰子引入的新地貌可能"
+          },
+          {
+            "id": "mountain",
+            "name": "雾岭山道",
+            "keywords": [],
+            "score": 0,
+            "reason": "骰子引入的新地貌可能"
+          }
+        ],
+        "chosen_index": 1,
+        "rolls": [
+          {
+            "kind": "terrain_candidates",
+            "label": "可能出现的地形",
+            "notation": "1d3",
+            "roll": 1,
+            "result": "钟楼石阶广场",
+            "candidates": [
+              "钟楼石阶广场",
+              "未定之境",
+              "雾岭山道"
+            ]
+          },
+          {
+            "kind": "terrain_altitude",
+            "label": "地势起伏",
+            "notation": "1d6",
+            "roll": 1
+          },
+          {
+            "kind": "terrain_moisture",
+            "label": "湿度/水汽",
+            "notation": "1d6",
+            "roll": 4
+          },
+          {
+            "kind": "terrain_fog",
+            "label": "能见度",
+            "notation": "1d6",
+            "roll": 4
+          },
+          {
+            "kind": "terrain_hazard",
+            "label": "地形危险",
+            "notation": "1d6",
+            "roll": 5
+          },
+          {
+            "kind": "terrain_time",
+            "label": "天时光线",
+            "notation": "1d6",
+            "roll": 3
+          },
+          {
+            "kind": "terrain_landmark",
+            "label": "地标类型",
+            "notation": "1d6",
+            "roll": 1
+          }
+        ],
+        "features": {
+          "time_of_day": "暮色黄昏",
+          "hazard": "摇摇欲坠的旧梁",
+          "fog_level": 4,
+          "moisture": 4,
+          "altitude": 1,
+          "landmark": "倾斜的钟楼尖顶",
+          "rise": 0.465,
+          "water": 0.0
+        },
+        "palette": [
+          "#2a2d34",
+          "#4a4f55",
+          "#8a8c86",
+          "#c9a86a"
+        ],
+        "gaussians": 3600,
+        "ply": "terrain/chapter-2.ply",
+        "json": "terrain/chapter-2.json",
+        "reroll": 0,
+        "prompt": "【本章可能地形（由骰子与上一章文本生成的 3DGS 场景）】\n- 地形：钟楼石阶广场（候选：钟楼石阶广场、未定之境、雾岭山道）\n- 高耸的钟楼俯压着圆形石阶广场，塔身砖缝里渗着水痕，四散的石墩与灯柱围出压迫感极强的空地。 此刻是暮色黄昏，能见度较低，远景被雾切成剪影；空气带着凉意与水汽。地标：倾斜的钟楼尖顶；地形危险：摇摇欲坠的旧梁。\n- 地标：倾斜的钟楼尖顶。\n请让本章的场景、人物行动与冲突发生在符合该地形的空间中，把地标、地貌和天气自然写进动作与画面；不要提到骰子、3DGS、程序化生成或字数目标等幕后词。"
+      }
+    }
+  ],
+  "descriptions": {},
+  "timings": [
+    {
+      "purpose": "director",
+      "label": "导演构思",
+      "round": 1,
+      "model": "llama31-8b",
+      "wall_ms": 32555.82,
+      "prompt_tokens": 1,
+      "completion_tokens": 263,
+      "prompt_ms": 128.9,
+      "predicted_ms": 32396.96,
+      "tokens_per_second": 8.09
+    },
+    {
+      "purpose": "actor",
+      "label": "角色表演",
+      "round": 1,
+      "model": "llama31-8b",
+      "wall_ms": 57366.16,
+      "prompt_tokens": 2266,
+      "completion_tokens": 92,
+      "prompt_ms": 47062.8,
+      "predicted_ms": 10174.85,
+      "tokens_per_second": 8.94
+    },
+    {
+      "purpose": "actor",
+      "label": "角色表演",
+      "round": 1,
+      "model": "llama31-8b",
+      "wall_ms": 56023.32,
+      "prompt_tokens": 2269,
+      "completion_tokens": 68,
+      "prompt_ms": 48181.44,
+      "predicted_ms": 7741.35,
+      "tokens_per_second": 8.65
+    },
+    {
+      "purpose": "narrator",
+      "label": "旁白成文",
+      "round": 1,
+      "model": "llama31-8b",
+      "wall_ms": 85467.61,
+      "prompt_tokens": 2653,
+      "completion_tokens": 253,
+      "prompt_ms": 53793.06,
+      "predicted_ms": 31539.21,
+      "tokens_per_second": 7.99
+    },
+    {
+      "purpose": "embedding",
+      "label": "长期记忆写入（向量嵌入）",
+      "round": 1,
+      "model": "bge-m3",
+      "wall_ms": 981.7,
+      "items": 4,
+      "prompt_tokens": 368
+    },
+    {
+      "purpose": "memory_recall",
+      "label": "记忆语义检索",
+      "round": null,
+      "model": "bge-m3",
+      "wall_ms": 41.64,
+      "items": 1,
+      "prompt_tokens": 15
+    },
+    {
+      "purpose": "memory_recall",
+      "label": "记忆语义检索",
+      "round": null,
+      "model": "bge-m3",
+      "wall_ms": 159.74,
+      "items": 1,
+      "prompt_tokens": 11
+    },
+    {
+      "purpose": "director",
+      "label": "导演构思",
+      "round": 2,
+      "model": "llama31-8b",
+      "wall_ms": 74020.16,
+      "prompt_tokens": 2760,
+      "completion_tokens": 185,
+      "prompt_ms": 51734.1,
+      "predicted_ms": 22209.41,
+      "tokens_per_second": 8.28
+    },
+    {
+      "purpose": "actor",
+      "label": "角色表演",
+      "round": 2,
+      "model": "llama31-8b",
+      "wall_ms": 57074.07,
+      "prompt_tokens": 2462,
+      "completion_tokens": 109,
+      "prompt_ms": 46013.6,
+      "predicted_ms": 10948.44,
+      "tokens_per_second": 9.86
+    },
+    {
+      "purpose": "actor",
+      "label": "角色表演",
+      "round": 2,
+      "model": "llama31-8b",
+      "wall_ms": 57003.7,
+      "prompt_tokens": 2540,
+      "completion_tokens": 106,
+      "prompt_ms": 46111.48,
+      "predicted_ms": 10758.57,
+      "tokens_per_second": 9.76
+    },
+    {
+      "purpose": "narrator",
+      "label": "旁白成文",
+      "round": 2,
+      "model": "llama31-8b",
+      "wall_ms": 83531.14,
+      "prompt_tokens": 2974,
+      "completion_tokens": 236,
+      "prompt_ms": 55127.89,
+      "predicted_ms": 28254.13,
+      "tokens_per_second": 8.32
+    },
+    {
+      "purpose": "summary",
+      "label": "前情摘要",
+      "round": 2,
+      "model": "llama31-8b",
+      "wall_ms": 17819.3,
+      "prompt_tokens": 563,
+      "completion_tokens": 141,
+      "prompt_ms": 8035.23,
+      "predicted_ms": 9590.51,
+      "tokens_per_second": 14.6
+    },
+    {
+      "purpose": "embedding",
+      "label": "长期记忆写入（向量嵌入）",
+      "round": 2,
+      "model": "bge-m3",
+      "wall_ms": 704.89,
+      "items": 4,
+      "prompt_tokens": 397
+    }
+  ],
+  "round_wall": [
+    {
+      "round": 1,
+      "wall_ms": 232414.6,
+      "llm_ms": 232394.6,
+      "overhead_ms": 19.9
+    },
+    {
+      "round": 2,
+      "wall_ms": 290184.3,
+      "llm_ms": 290153.3,
+      "overhead_ms": 31.1
+    }
+  ],
+  "relations": [
+    {
+      "a": "林雾",
+      "b": "沈砚",
+      "trust": -15,
+      "affinity": 25,
+      "tension": 65,
+      "note": "互相需要又彼此提防：她需要他的档案权限，他害怕她离真相太近。"
+    },
+    {
+      "a": "林雾",
+      "b": "顾潮",
+      "trust": 20,
+      "affinity": 45,
+      "tension": 30,
+      "note": "斗嘴不断的临时同盟，她还不确定他图什么。"
+    },
+    {
+      "a": "林雾",
+      "b": "白鹭",
+      "trust": -10,
+      "affinity": 30,
+      "tension": 55,
+      "note": "温柔的试探让她不安，又忍不住想靠近真相。"
+    },
+    {
+      "a": "沈砚",
+      "b": "顾潮",
+      "trust": -24,
+      "affinity": 17,
+      "tension": 52,
+      "note": "官与民的相互戒备，彼此又都需要对方的消息。"
+    },
+    {
+      "a": "沈砚",
+      "b": "白鹭",
+      "trust": 5,
+      "affinity": 25,
+      "tension": 60,
+      "note": "心照不宣的旧相识，客气之下全是筹码。"
+    },
+    {
+      "a": "顾潮",
+      "b": "白鹭",
+      "trust": -3,
+      "affinity": 35,
+      "tension": 39,
+      "note": "听着她的钟声长大，亲近里带着一点发凉。"
+    }
+  ],
+  "relation_history": [
+    {
+      "round": 1,
+      "key": "顾潮|白鹭",
+      "deltas": {
+        "trust": 2,
+        "tension": 4
+      },
+      "after": {
+        "trust": -3,
+        "affinity": 35,
+        "tension": 39
+      },
+      "reason": "规则回退：同场互动按事件类别与结局强度小幅调整",
+      "source": "heuristic"
+    },
+    {
+      "round": 2,
+      "key": "沈砚|顾潮",
+      "deltas": {
+        "trust": 1,
+        "affinity": 2,
+        "tension": 2
+      },
+      "after": {
+        "trust": -24,
+        "affinity": 17,
+        "tension": 52
+      },
+      "reason": "规则回退：同场互动按事件类别与结局强度小幅调整",
+      "source": "heuristic"
+    }
+  ]
+}
