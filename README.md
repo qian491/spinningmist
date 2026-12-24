@@ -1,6 +1,6 @@
 # Spinning Mist
 
-**本地多角色随机推进小说工作台** · Windows ARM64 · Electron + Python + llama.cpp
+**本地多角色随机推进小说工作台** · Windows ARM64 · Electron + Python + 多模型
 
 你写世界观、人设和设定；骰子决定事件、结局、出镜角色与分支；本地或云端模型扮演角色、写正文；每章完成后可切块、嵌入并写入角色长期记忆。当前版本 **v0.6.5**。
 
