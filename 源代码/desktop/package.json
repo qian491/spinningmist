@@ -1,7 +1,7 @@
 {
   "name": "llama-ccp-desktop",
   "productName": "Spinning Mist",
-  "version": "0.6.7",
+  "version": "0.6.8",
   "description": "Spinning Mist — VS Code 风格的本地小说工作台（llama-ccp）",
   "main": "main.js",
   "private": true,

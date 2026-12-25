@@ -44,7 +44,7 @@ cd 源代码
 python -X utf8 -m unittest discover -s tests -v
 ```
 
-当前共 **128 项**，全部通过。重点测试文件：
+当前共 **131 项**，全部通过。重点测试文件：
 
 - `test_llama_ccp.py`：随机、回合流程、隔离、摘要、CLI/mock；旧输出没有选角表时回退。
 - `test_appearance_order.py`：导演选角表解析、候选过滤、演员顺序与分叉。
@@ -104,20 +104,20 @@ python -X utf8 -m unittest discover -s tests -v
    & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\llama-ccp.iss
    ```
 
-   `llama-ccp.iss` 的路径相对脚本（staging 在 `../build/installer-stage`），输出到 `../dist-installer/SpinningMist-Setup-<version>.exe`。版本号改 `installer/llama-ccp.iss` 的 `MyAppVersion`/`VersionInfoVersion` 和 `desktop/package.json`，并更新测试中的版本断言。当前目标版本 **0.6.7**，安装器约140.4MiB，包含引擎、不含 GGUF。
+   `llama-ccp.iss` 的路径相对脚本（staging 在 `../build/installer-stage`），输出到 `../dist-installer/SpinningMist-Setup-<version>.exe`。版本号改 `installer/llama-ccp.iss` 的 `MyAppVersion`/`VersionInfoVersion` 和 `desktop/package.json`，并更新测试中的版本断言。当前目标版本 **0.6.8**，安装器约140.4MiB，包含引擎、不含 GGUF。
 
 5. **发布前检查**
 
    - 在隔离目录把安装器静默安装或手动安装到空目录，确认 `backend/engine/cpu/llama-server.exe`、`runtime/resources/app/main.js` 存在；`backend/models` 只有 README；`backend/projects` 没有私人作品或 Key。
    - 不提交 `build/`、`dist/`、`dist-installer/`、`models/`、`logs/`、`projects/`、`.generation-sandboxes/`、`*.gguf`、`*.log`。
-   - 用 `git status`、`git diff --cached --stat` 检查变更；运行全部 128 项测试。
+   - 用 `git status`、`git diff --cached --stat` 检查变更；运行全部 131 项测试。
    - git tag / GitHub Release 的资产上传见下一节。
 
 ## 发布（GitHub）
 
 - 仓库：<https://github.com/qian491/spinningmist>（public）
-- 当前版本 tag：`v0.6.7`
-- 资产：`SpinningMist-Setup-0.6.7.exe`、`SHA256SUMS.txt`
+- 当前版本 tag：`v0.6.8`
+- 资产：`SpinningMist-Setup-0.6.8.exe`、`SHA256SUMS.txt`
 - 仓库的 `/安装包/*.exe` 被 `.gitignore` 排除，exe 放 GitHub Release，不塞进 Git 历史；SHA256 文本可提交。
 - 上传资产前先计算 `Get-FileHash -Algorithm SHA256`，更新 `安装包/SHA256SUMS.txt` 与 README；发布后再确认资产大小和下载链接。
 
@@ -129,11 +129,11 @@ python -X utf8 -m unittest discover -s tests -v
 - 模型下载的实际网络传输依赖镜像可达；可离线把已有 GGUF 放到 `models/` 再扫描。
 
 
-## 独立审查器扩展（v0.6.7）
+## 独立审查器扩展（v0.6.8）
 
 - `源代码/llama_ccp/review.py`：解析审查 JSON（支持代码围栏/前后解释，要求布尔 pass），归一化 major/minor 违规，生成退回修改意见，汇总章节审计状态。
 - `prompts.build_reviewer_messages`：actor 与 narrator 两种审查提示；审查模型独立于生成模型，不续写。
 - `engine._reviewer_route_for`：`routing.reviewer="auto"` 按演员/旁白路由选不同路由；显式路由按配置执行并记录 independent。`engine._run_review` 调 `_call("reviewer")`，`_actor_turn`/`_narrate` 在提交前循环重写，失败抛 EngineError 且不保存。
 - `config.DEFAULT_SETTINGS`：routing.reviewer=auto，features.independent_review=true，generation.review_retries=1，llm.max_tokens.reviewer=480。
 - 模型中心 `purposes` 与 `models_payload.routing` 暴露 reviewer；前端路由下拉含 auto 选项，章节视图读取 `independent_review` 展示审核记录。
-- 新增 `tests/test_independent_review.py` 5 项；test helper 与离线 mock provider 处理 reviewer 请求。当前 **128 项**测试通过。发布版本 0.6.7，新安装包大小 147,242,700 字节，sha `0d6f605e0c4a07ad6de4c94f3454d28b12e3cc17de12bb5c3f38e1fa98cdb35e`。
+- 新增 `tests/test_independent_review.py` 5 项；test helper 与离线 mock provider 处理 reviewer 请求。当前 **131 项**测试通过。发布版本 0.6.8，新安装包大小 147,245,048 字节，sha `6a3900888759b1c572249fff8d23d83b4d728429f9e056466a3571458e569aa8`。

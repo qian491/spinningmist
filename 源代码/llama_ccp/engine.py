@@ -1141,7 +1141,7 @@ class NovelEngine:
             except Exception as exc:
                 self._emit(f"[提示] 地形锚点绑定失败（不影响正文）：{exc}")
         pending = list(self.shorthand.get("pending_events") or [])
-        context = shorthand_mod.prompt_context(self.shorthand, bindings_entry, pending, terrain)
+        context = shorthand_mod.compact_prompt_context(self.shorthand, bindings_entry, pending, terrain)
         shorthand_mod.save_shorthand(self.project_dir, self.shorthand, self.project.title)
         return context, bindings_entry
 
@@ -1387,7 +1387,7 @@ class NovelEngine:
         number = len(self.state["rounds"]) + 1
         self.last_step_action = None
         llm_before = self._round_llm_ms(number)
-        note = (user_note or "").strip()
+        note = shorthand_mod.expand_mentions((user_note or "").strip(), self.shorthand)
         rng = round_rng(int(self.state["seed"]), number)
         rolls: list[dict[str, Any]] = []
         self._timing_buffer = []
@@ -1564,7 +1564,7 @@ class NovelEngine:
             forks = []
             record["forks"] = forks
         fork_index = len(forks) + 1
-        note = (user_note or "").strip()
+        note = shorthand_mod.expand_mentions((user_note or "").strip(), self.shorthand)
         branch_override = overrides.get("branch")
         manual = {"branch": branch_override} if branch_override is not None else {}
         rng = fork_rng(int(self.state["seed"]), number, fork_index)

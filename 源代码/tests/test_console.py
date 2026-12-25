@@ -468,9 +468,9 @@ class ConsoleFrontendAssetsTests(unittest.TestCase):
             self.assertIn(token, web_py, token)
         self.assertTrue((ROOT / "llama_ccp" / "console.py").is_file())
         package = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(package["version"], "0.6.7")
+        self.assertEqual(package["version"], "0.6.8")
         iss = (ROOT / "installer" / "llama-ccp.iss").read_text(encoding="utf-8-sig")
-        self.assertIn('#define MyAppVersion "0.6.7"', iss)
+        self.assertIn('#define MyAppVersion "0.6.8"', iss)
 
 
 if __name__ == "__main__":

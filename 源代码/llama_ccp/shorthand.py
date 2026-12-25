@@ -1000,6 +1000,82 @@ def prompt_context(ledger: dict[str, Any], bindings_entry: dict[str, Any] | None
     return "\n".join(lines)
 
 
+
+
+def compact_prompt_context(
+    ledger: dict[str, Any],
+    bindings_entry: dict[str, Any] | None = None,
+    events: list[dict[str, Any]] | None = None,
+    terrain_meta: dict[str, Any] | None = None,
+) -> str:
+    """Compact prompt dialect: codes + positional values instead of repeated labels.
+
+    This keeps the same information as prompt_context while cutting the relation
+    block substantially for local-context prompts. Roster/pending events/anchor
+    lines stay human-readable and keep the existing event notation verbatim.
+    """
+    roster = ledger.get("roster") or []
+    by_code = {item["code"]: item["name"] for item in roster}
+    lines = [
+        "【人物速记表（代号用于你内部理解；正文里必须写人物全名，不要输出字母代号）】",
+        "人物代号：" + "  ".join(f"{item['code']}={item['name']}" for item in roster),
+        "关系码：P=同行 H=敌对 C=冷淡/疏远；↔=对称；→=有向；T=信任/好感 D=伤害累计 K=击杀 R=救助累计。数值0–100。",
+    ]
+    sym_bits = []
+    for key, values in (ledger.get("symmetric") or {}).items():
+        parts = key.split("|")
+        if len(parts) == 2:
+            sym_bits.append(f"{parts[0]}↔{parts[1]} P{values.get('P', 0)} H{values.get('H', 0)} C{values.get('C', 0)}")
+    if sym_bits:
+        lines.append("对称｜" + "；".join(sym_bits) + "。")
+    dir_bits = []
+    for values in (ledger.get("directed") or {}).values():
+        a, b = values.get("from"), values.get("to")
+        if not a or not b:
+            continue
+        bits = [f"T{values.get('T', 0)}"]
+        if int(values.get("D", 0)) > 0:
+            bits.append(f"D{values.get('D')}")
+        if values.get("killed"):
+            bits.append("K=已击杀(后续按已死亡)")
+        if int(values.get("R", 0)) > 0:
+            bits.append(f"R{values.get('R')}")
+        dir_bits.append(f"{a}→{b} " + " ".join(bits))
+    if dir_bits:
+        lines.append("有向｜" + "；".join(dir_bits) + "。")
+    pending = events if events is not None else (ledger.get("pending_events") or [])
+    if pending:
+        lines.append("【本轮必须写进剧情的关系事件（按顺序发生，事出有因）】")
+        for event in pending:
+            lines.append(f"- {event.get('line')}  （{event.get('explanation') or describe_event(event, ledger)}）")
+        lines.append("请让这些事件在正文中通过具体动作/对话自然发生；击杀 K 一旦发生即为一次性事件，不得复活或再次击杀同一人。")
+    else:
+        lines.append("本轮没有强制关系事件；请按上面的关系数值与地形锚点自然推进。")
+    if bindings_entry:
+        anchor_lines = []
+        for code, anchor in (bindings_entry.get("bindings") or {}).items():
+            desc = (bindings_entry.get("anchors") or {}).get(code, {}).get("description") or anchor
+            anchor_lines.append(f"{code}({by_code.get(code, '?')}) @ {anchor} ［{desc}］")
+        if anchor_lines:
+            lines.append("【人物 ↔ 地形锚点绑定（A @ structures/...）】")
+            lines.extend(f"- {item}" for item in anchor_lines)
+            lines.append("请让人物的行动、受阻、观察或记忆与各自绑定的地形锚点发生具体关联。")
+    lines.append("关系数值由字数 AR(1) 随正文推进与剧情观测更新；D/R 可累计、K 一次性。")
+    return "\n".join(lines)
+
+
+def expand_mentions(text: str, ledger: dict[str, Any]) -> str:
+    """Expand author-friendly @W / @A codes in a direction note to full character names.
+
+    Only known roster codes are replaced; an unknown @token is left untouched.
+    This is for author input only — model prose must always use real names.
+    """
+    mapping = {str(item.get("code") or "").upper(): str(item.get("name") or "") for item in ledger.get("roster") or [] if item.get("code") and item.get("name")}
+    if not text or not mapping:
+        return text or ""
+    import re
+    return re.sub(r"@([A-Za-z]{1,3})(?![A-Za-z0-9_])", lambda m: mapping.get(m.group(1).upper(), m.group(0)), str(text))
+
 def notation_hash(ledger: dict[str, Any]) -> str:
     import hashlib
     payload = json.dumps({"symmetric": ledger.get("symmetric"), "directed": ledger.get("directed"), "roster": ledger.get("roster")}, ensure_ascii=False, sort_keys=True)

@@ -1582,10 +1582,11 @@ function buildWriteView() {
         h("span", { class: "side-hint", style: "margin:0", text: "导演负责选角与顺序" })),
       appearanceTableElement([latestAppearanceOrder()])));
   }
-  const note = h("textarea", { class: "vsc-textarea", id: "side-note", rows: "3", placeholder: "导演指示（可选），例如：让沈砚开始怀疑白鹭，但不要立刻撕破脸。", value: c.note });
+  const note = h("textarea", { class: "vsc-textarea", id: "side-note", rows: "3", placeholder: "导演指示（可选），可直接用速记：@S 开始怀疑 @B，但不要立刻撕破脸。", value: c.note });
   note.value = c.note;
   note.addEventListener("input", () => { c.note = note.value; });
-  wrap.appendChild(h("div", { class: "side-section" }, h("label", { class: "side-label", text: "导演指示" }), note));
+  wrap.appendChild(h("div", { class: "side-section" }, h("label", { class: "side-label", text: "导演指示" }), note,
+    h("p", { class: "side-hint", style: "margin:4px 0 0", text: "速记：@角色代号 会在发送前自动展开为全名；代号、关系码与地形锚点见“人物速记”页。模型提示也使用紧凑关系速记（P同行/H敌对/C冷淡疏远，T信任/D伤害/R救助）。" })));
   const manualHint = () => {
     if (c.manual) {
       return fork
