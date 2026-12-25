@@ -108,4 +108,4 @@ python -X utf8 -m unittest discover -s tests
 - 发布页：<https://github.com/qian491/spinningmist/releases/tag/v0.6.5>
 - 最新安装包：<https://github.com/qian491/spinningmist/releases/download/v0.6.5/SpinningMist-Setup-0.6.5.exe>
 
-当前仓库为私有仓库（内容包含作品正文快照与本地路径）；如需公开可在仓库 Settings 中调整可见性。
+
