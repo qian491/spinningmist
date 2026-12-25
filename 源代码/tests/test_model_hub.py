@@ -40,7 +40,9 @@ class _OpenAIHandler(BaseHTTPRequestHandler):
             "path": self.path, "model": payload.get("model"), "system": system, "user": user,
             "auth": self.headers.get("Authorization"), "stream": payload.get("stream"),
         })
-        if "经验丰富的中文长篇小说导演" in system:
+        if "独立演出审查员" in system:
+            content = json.dumps({"pass": True, "score": 95, "summary": "测试审查通过", "violations": []}, ensure_ascii=False)
+        elif "经验丰富的中文长篇小说导演" in system:
             cast_line = re.search(r"^- 出镜角色（按入戏顺序）：(.+)$", user, re.M)
             names = [part.split("（")[0] for part in (cast_line.group(1).split("、") if cast_line else []) if part]
             names = names or ["角色甲", "角色乙"]

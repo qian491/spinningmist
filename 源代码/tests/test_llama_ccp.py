@@ -123,6 +123,8 @@ class FakeLLM:
             name = re.search(r"【角色卡：([^】]+)】", user).group(1)
             self.description_calls.append(name)
             return self._out(f"{name}的速写：衣角沾着夜雾，目光沉静而警觉。", on_token)
+        if purpose == "reviewer":
+            return self._out(json.dumps({"pass": True, "score": 95, "summary": "测试审查通过", "violations": []}, ensure_ascii=False), on_token)
         raise AssertionError(f"unexpected purpose: {purpose}")
 
 

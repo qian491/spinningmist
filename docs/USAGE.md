@@ -8,7 +8,7 @@
 
 ## 使用安装版
 
-1. 运行 `安装包/SpinningMist-Setup-0.6.6.exe`。当前未签名，SmartScreen 提示时选择“更多信息 → 仍要运行”。
+1. 运行 `安装包/SpinningMist-Setup-0.6.7.exe`。当前未签名，SmartScreen 提示时选择“更多信息 → 仍要运行”。
 2. 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`，可使用桌面或开始菜单快捷方式。
 3. 首次打开可能没有项目：在项目库点「新建项目」，选择空白模板；也可以导入 TXT/Markdown/HTML/DOCX。
 4. 创建后进入「模型中心」：
@@ -98,3 +98,13 @@ python -X utf8 novel.py ui --port 8781 --no-open
 - 章节、设定、关系、记忆向量、时间统计、地形都在项目目录内；归档移动到 `projects/_archive/`。
 - `.gitignore` 排除 `models/`、`projects/`、`build/`、`dist/`、日志、缓存与安装包 exe。GitHub 仓库只保留源码、文档、示例与模板；不要提交自己的项目或 API Key。
 - 发布仓库里的 `examples/mist_harbor` 是测试用示例，不是用户当前作品。
+
+
+## 独立审查模型（v0.6.7）
+
+1. 进入「模型中心 → 模型分工」，最下方是「独立审查模型」。默认值「独立审查 · 自动选不同模型」会按当前演员/旁白路由自动选另一个已配置路由；例如演员走 DeepSeek 时用本地主模型审查，演员走本地时用 DeepSeek 审查。
+2. 若只有 primary 一个路由，自动模式没有第二个模型可选，本轮审查会跳过并在章节审核里明确显示“未执行（没有独立第二路由）”；请先配置至少一个云端 API（填入自己的 Key）或 utility，再生成。这样不会把同一模型自审伪装成独立审查。
+3. 想固定某个审查模型：在「模型分工 → 独立审查模型」选择具体路由后点「保存模型分工」。显式把审查模型设成与演员同一路由时仍会执行复核，但记录标记 `independent=false`，不满足独立性要求。
+4. 演员稿被审查模型判 `pass=false`（或有 major 违规）时，界面会显示「未通过独立审查，正在带修改意见重写」；第二次仍不通过，本轮错误并中止且不写入章节/正文。旁白稿同理。
+5. 章节页“独立审查 · 全部通过（已审 3 项）”可展开看每位演员和旁白正文用哪个审查路由、审了几稿、前稿怎么违规。旧章节没有 `independent_review` 字段，表示当时还没有这项功能。
+6. 可用 `settings.json` 的 `features.independent_review=false` 关闭审核（记录会标 skipped），或 `generation.review_retries=0..3` 调整退回重写次数。

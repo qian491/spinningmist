@@ -2058,6 +2058,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 "summary": routing.get("summary", "primary"),
                 "relations": routing.get("relations", "primary"),
                 "inspector": routing.get("inspector", "primary"),
+                "reviewer": routing.get("reviewer", "auto"),
                 "actors": routing.get("actors") or {},
             },
             "purposes": [
@@ -2068,6 +2069,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 {"id": "summary", "label": "前情摘要", "hint": "把旧章节压缩成前情提要"},
                 {"id": "description", "label": "角色描写", "hint": "生成 characters.md 角色速写"},
                 {"id": "inspector", "label": "3DGS 检查模型", "hint": "审查地形摘要与 3DGS 几何证据是否一致"},
+                {"id": "reviewer", "label": "独立审查模型", "hint": "独立验收演员表演与旁白正文，未通过会退回重写（auto 自动避开被审查环节的模型）"},
             ],
             "characters": [{"name": character.name, "role": character.role} for character in engine.characters],
             "primary": {
@@ -2276,7 +2278,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             if not isinstance(incoming_routing, dict):
                 raise ConfigError("routing 应该是 JSON 对象")
             current_routing = dict(raw.get("routing") or {})
-            for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector"):
+            for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector", "reviewer"):
                 if purpose in incoming_routing:
                     value = incoming_routing[purpose]
                     current_routing[purpose] = str(value) if value not in (None, "") else "primary"

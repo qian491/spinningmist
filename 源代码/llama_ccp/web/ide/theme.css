@@ -573,3 +573,8 @@ button.status-item:hover { background: #2a2d2e; }
 .fresh-model-guide > p { margin: 0; color: #b8cbdF; font-size: 12px; line-height: 1.7; }
 .fresh-model-guide > small { color: #8098ae; font-size: 11.5px; }
 .fresh-model-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Independent reviewer audit */
+.independent-review-list { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+.independent-review-row { padding: 9px 11px; border: 1px solid rgba(126, 161, 191, .22); border-radius: 6px; background: rgba(255,255,255,.025); font-size: 12px; }
+.independent-review-row .meta-chip { margin-left: 6px; color: #9cc8e8; font-size: 11px; }
+.independent-review-details summary { color: #9ecbdd; }

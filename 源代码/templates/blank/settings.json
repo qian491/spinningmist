@@ -35,7 +35,8 @@
       "narrator": 950,
       "summary": 320,
       "description": 300,
-      "relations": 360
+      "relations": 360,
+      "reviewer": 480
     }
   },
   "generation": {
@@ -46,7 +47,8 @@
     "dialogue_per_actor": 130,
     "description_chars": 90,
     "summary_max_chars": 220,
-    "history_chars": 2200
+    "history_chars": 2200,
+    "review_retries": 1
   },
   "embedding": {
     "enabled": true,
@@ -69,7 +71,8 @@
     "relations_llm": true,
     "memory": true,
     "memory_top_k": 3,
-    "relationship_max_delta": 12
+    "relationship_max_delta": 12,
+    "independent_review": true
   },
   "routing": {
     "director": "primary",
@@ -77,6 +80,7 @@
     "narrator": "primary",
     "description": "primary",
     "summary": "primary",
-    "relations": "primary"
+    "relations": "primary",
+    "reviewer": "auto"
   }
 }

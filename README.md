@@ -2,11 +2,14 @@
 
 **本地多角色随机推进小说工作台** · Windows ARM64 · Electron + Python + 多模型
 
-你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.6.6**。
+你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.6.7**。
 
 > 这个仓库是发布目录：`README.md` 只留在根目录，源码在 `源代码/`，安装包在 `安装包/`，使用与构建文档在 `docs/`。源码目录不再混入 README、私人作品、模型权重或运行日志。
 
-## v0.6.6 更新重点
+## v0.6.7 更新重点
+
+- **独立审查模型（reviewer）**：新增独立路由与 JSON 验收关卡。每位演员输出后，审查模型核对导演走向、事件/结局、同场名单、角色设定与前文，判断是否跑题、替别人说话/行动、让名单外角色入场、出戏、泄密或违背连续性；旁白成稿后也会再审一次。未通过会带着具体违规引用和修改意见退回重写（默认重试 1 次）；仍不通过则本轮不提交。章节记录保存 `independent_review` 审核结果，模型中心可单独指定审查模型。
+- **独立路由自动选择**：`routing.reviewer = "auto"` 时，为每位演员选择不同于其演员路由的已配置模型；旁白也选与旁白不同的路由。若只有同一个模型可用，会在记录与界面标明“未执行/跳过的独立审查”，而不会假装通过。可在「模型中心 → 模型分工 → 独立审查模型」指定明确路由。默认开启 `features.independent_review=true`，可用 `generation.review_retries` 调整退回重写次数（0–3）。
 
 - **原生角色单卡**：每个角色一个 `characters/<角色名>/character.json`，配 `characters/index.json`；兼容旧的聚合 `characters.json` 镜像。角色演员只读取自己的完整角色卡。
 - **导演选角与人物出场顺序表**：新章节由导演模型从全部候选角色中决定实际出场的 1～`generation.actors_per_round` 人及登场顺序，先输出【人物出场顺序表】，再输出【剧情走向】。事件点名的角色必须入表；演员严格按表依次入戏，剧情分叉沿用本章名单与顺序。旧的缺少顺序表的章节显示为“旧章回填”，非法输出自动回退到加权骰选。
@@ -40,11 +43,11 @@
 │  ├─ desktop/                       Electron 主进程、启动画面、图标
 │  ├─ installer/                     Inno Setup 6 安装脚本
 │  ├─ tools/                         模型下载、mock 模型服务等
-│  ├─ tests/                         123 项 unittest
+│  ├─ tests/                         128 项 unittest
 │  ├─ templates/、examples/           空白模板与示例
 │  └─ engine/cpu/                    随附的 llama.cpp CPU 推理引擎
 └─ 安装包/
-   ├─ SpinningMist-Setup-0.6.6.exe   最新安装包（Windows ARM64，约 140.4 MiB）
+   ├─ SpinningMist-Setup-0.6.7.exe   最新安装包（Windows ARM64，约 140.4 MiB）
    └─ SHA256SUMS.txt                 安装包校验值
 ```
 
@@ -52,14 +55,14 @@
 
 ## 安装包
 
-- 文件：`安装包/SpinningMist-Setup-0.6.6.exe`
+- 文件：`安装包/SpinningMist-Setup-0.6.7.exe`
 - 平台：**Windows ARM64**（普通 Intel/AMD 的 x64 Windows 需要另行构建 x64 版）
-- 大小：147,223,429 字节
-- SHA-256：`82ef7a7e07fcaaf25e8e9903dd62d27cf41e8c9635e46f278534503cdaab92f4`
-- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.6.6.exe' -Algorithm SHA256`
+- 大小：147,242,700 字节
+- SHA-256：`0d6f605e0c4a07ad6de4c94f3454d28b12e3cc17de12bb5c3f38e1fa98cdb35e`
+- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.6.7.exe' -Algorithm SHA256`
 - 安装：双击后按提示完成；当前安装程序未做商业代码签名，Windows SmartScreen 可能提示，选择“更多信息 → 仍要运行”。
 - 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`；升级/卸载不会删除 `backend\projects` 中的作品数据。
-- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.6.6>
+- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.6.7>
 
 安装包不含大型 GGUF、私人项目或 API Key。它已带本地推理引擎，新电脑可以：
 
@@ -85,7 +88,7 @@ python -X utf8 novel.py --help
 python -X utf8 -m unittest discover -s tests
 ```
 
-当前测试 **123 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
+当前测试 **128 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
 
 ## 关于本地模型与云端 API
 
@@ -97,4 +100,4 @@ python -X utf8 -m unittest discover -s tests
 ## GitHub
 
 - 仓库：<https://github.com/qian491/spinningmist>
-- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.6.6>
+- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.6.7>

@@ -870,6 +870,23 @@ function buildChapterPane(tab) {
     orderDetails.appendChild(appearanceTableElement(chapterOrders));
     view.appendChild(orderDetails);
   }
+  const independentReview = record.independent_review;
+  if (independentReview) {
+    const reviewStatus = { passed: "全部通过", skipped: "未执行", partial: "部分审查", failed: "未通过" }[independentReview.status] || independentReview.status;
+    const reviewDetails = h("details", { class: "chapter-details independent-review-details" });
+    reviewDetails.appendChild(h("summary", { text: `独立审查 · ${reviewStatus}${independentReview.enabled ? `（已审 ${independentReview.reviewed} 项）` : "（没有独立的第二路由或已关闭）"}` }));
+    const list = h("div", { class: "independent-review-list" });
+    for (const item of independentReview.items || []) {
+      const who = item.stage === "narrator" ? "旁白正文" : `${item.actor || "演员"}的表演`;
+      const statusText = { passed: "通过", skipped: "跳过", rejected: "退回重写" }[item.status] || item.status;
+      const lines = [h("b", { text: `${who} · ${statusText}` }), " ", h("span", { class: "meta-chip", text: `${item.reviewer_route || "—"}${item.independent === false ? " · 同路由" : ""}` })];
+      if (item.status === "skipped") lines.push(h("div", { class: "side-hint", text: item.reason === "no_independent_model" ? "没有与被审查模型不同的可用路由；配置第二个模型后自动启用独立审查。" : "独立审查已关闭。" }));
+      else lines.push(h("div", { class: "side-hint", text: `审查 ${item.attempts || (item.reviews || []).length} 稿${(item.reviews || []).length > 1 ? "，前稿被退回修改后通过" : ""}${item.review ? ` · 评分 ${item.review.score}` : ""}` }));
+      list.appendChild(h("div", { class: "independent-review-row" }, ...lines));
+    }
+    reviewDetails.appendChild(list);
+    view.appendChild(reviewDetails);
+  }
   if (editing) {
     const editWrap = h("div", { class: "chapter-edit-wrap" });
     editWrap.appendChild(h("div", { class: "chapter-edit-hint" }, icon("edit"), "直接编辑本章正文（支持多段、换行）。", h("b", { text: " Ctrl+S 保存" }), "；保存后立即写回 state.json / novel.md，重新统计字数并重建本章长期记忆。关系数值不会因手改正文自动重算。"));
@@ -1834,23 +1851,25 @@ function buildSettingsSidebar() {
 /* ================================================================ 模型中心：云端 API / 角色分工 / 小模型下载 */
 function providerNameLabel(name) {
   const data = IDE.modelsCenter.data;
+  if (name === "auto") return "独立审查 · 自动选不同模型";
   if (name === "primary" || !name) return `本地 · ${(data && data.primary && data.primary.model) || "primary"}`;
   if (name === "utility") return "utility（第二本地模型）";
   const provider = data && (data.providers || []).find((item) => item.name === name);
   return provider ? `${provider.label}（${provider.model}）` : name;
 }
 
-function routeSelectOptions(selected, includeFollow = false) {
+function routeSelectOptions(selected, includeFollow = false, allowAuto = false) {
   const data = IDE.modelsCenter.data || {};
   const options = [];
   if (includeFollow) options.push({ value: "", label: `跟随演员默认（${providerNameLabel((data.routing || {}).actor || "primary")}）` });
+  if (allowAuto) options.push({ value: "auto", label: providerNameLabel("auto") });
   options.push({ value: "primary", label: providerNameLabel("primary") });
   if (data.utility_configured) options.push({ value: "utility", label: "utility（第二本地模型）" });
   for (const provider of data.providers || []) options.push({ value: provider.name, label: `${provider.label} · ${provider.model}` });
   const select = h("select", { class: "vsc-select model-route-select" });
   for (const option of options) select.appendChild(h("option", { value: option.value, text: option.label }));
-  select.value = selected || (includeFollow ? "" : "primary");
-  if (select.value !== (selected || "")) select.value = includeFollow ? "" : "primary";
+  select.value = selected || (allowAuto ? "auto" : includeFollow ? "" : "primary");
+  if (select.value !== (selected || "")) select.value = allowAuto ? "auto" : includeFollow ? "" : "primary";
   return select;
 }
 
@@ -2494,7 +2513,7 @@ function buildModelsPane() {
   routingBox.appendChild(h("div", { class: "model-section-head" }, h("h4", { text: "模型分工（谁能用哪个模型）" }), h("span", { class: "side-hint", text: "导演 / 旁白 / 关系 / 摘要 / 检查可分别指定；角色演员模型在资源管理器设置" })));
   const routeGrid = h("div", { class: "model-route-grid" });
   for (const purpose of data.purposes || []) {
-    const select = routeSelectOptions(routeDraft[purpose.id] || "primary");
+    const select = routeSelectOptions(routeDraft[purpose.id] || (purpose.id === "reviewer" ? "auto" : "primary"), false, purpose.id === "reviewer");
     select.id = `model-route-${purpose.id}`;
     select.addEventListener("change", () => { routeDraft[purpose.id] = select.value; m.routeDraft = routeDraft; });
     routeGrid.appendChild(h("label", { class: "model-route-row" }, h("span", {}, h("b", { text: purpose.label }), h("small", { text: purpose.hint || "" })), select));

@@ -54,4 +54,14 @@ Spinning Mist 是本地优先的多人格小说生成工作台。界面为 Elect
 
 ## 自动测试覆盖
 
-当前 123 项 unittest，覆盖配置校验、随机骰子、事件点名强制规则、导演选角与人物出场顺序表、角色卡单文件迁移与热更新、角色私有字段隔离、摘要与记忆、流式 SSE、模型中心与下载、角色演员路由、关系矩阵、地形、文本导入、项目库归档/恢复/永久删除、空项目库启动、便携引擎回退与新电脑无模型引导。详见 `DEVELOPMENT.md`。
+当前 128 项 unittest，覆盖配置校验、随机骰子、事件点名强制规则、导演选角与人物出场顺序表、角色卡单文件迁移与热更新、角色私有字段隔离、摘要与记忆、流式 SSE、模型中心与下载、角色演员路由、关系矩阵、地形、文本导入、项目库归档/恢复/永久删除、空项目库启动、便携引擎回退与新电脑无模型引导。详见 `DEVELOPMENT.md`。
+
+
+## 独立审查模型（v0.6.7）
+
+- 用途 id 为 `reviewer`，在模型中心是「独立审查模型」。`routing.reviewer="auto"`（新默认）会避开被审查的演员/旁白路由，优先选已配置的不同模型；也可手动指定 primary/utility/云端 provider。自动模式找不到不同路由时跳过并在章节 `independent_review` 中记录 `reason=no_independent_model`，界面显示未执行。
+- 每个演员输出后都必须经过独立审查：输入导演选定的本轮走向、事件卡与结局骰、出镜表、该演员完整角色卡、同场已发生的表演和待审草稿。审查范围：是否执行导演核心走向、是否违背事件/结局、是否替其他角色说话/行动/决定、名单外角色是否入场、是否出戏/使用幕后词、是否明显违背角色设定或与前文矛盾。
+- 审查 JSON 必须包含布尔 `pass`；有 `major` 违规却写 `pass=true` 仍会被判不通过。`minor` 吐槽不阻止通过。
+- 不通过时把具体引用、原因、修法附到演员下一稿提示词重写；默认 `generation.review_retries=1`（共2稿）。最终仍失败则抛错，**不保存本轮**。旁白成稿后也经同协议审查，未通过会要求旁白重写（同样不提交失败稿）。
+- 合法通过后，章/fork 记录的 `independent_review = {status,enabled,reviewed,skipped,items}`，每个 item 有 `stage(actor/narrator)`、`actor`、`status`、`reviewer_route`、`reviewer_model`、`independent`、`attempts`、`reviews`（包含被退回稿的违规引用）。界面章节页可展开查看审核轨迹。
+- 可用 `features.independent_review=false` 关闭，但记录会标 `skipped/reason=feature_disabled`，不代表审核通过。

@@ -427,6 +427,83 @@ def build_narrator_messages(
     return _messages(system, user)
 
 
+def build_reviewer_messages(
+    project: Project,
+    cast: list[Character],
+    *,
+    stage: str,
+    direction: str,
+    category: str,
+    event: str,
+    outcome: dict[str, Any],
+    draft: str,
+    character: Character | None = None,
+    prior_dialogue: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Prompt for the independent reviewer model (actor performance or final prose)."""
+    cast_names = "、".join(item.name for item in cast)
+    system = (
+        "你是 Spinning Mist 的独立演出审查员。你不属于导演、演员或旁白，不续写故事，只对给定草稿做严格验收。"
+        "你必须只输出一个合法 JSON 对象，不要 Markdown 代码块，不要输出推理过程或额外文字。"
+        "判定依据只有本轮导演走向、事件卡、结局骰、同场名单、角色设定以及已发生的同场表演。"
+        "允许合理的个人化发挥、留白和只完成走向中属于自己的一部分，不能把「没有逐字复述」当成违规。"
+    )
+    rules = (
+        "严格检查：\n"
+        "1. direction：草稿是否正面执行导演本轮走向的核心行动、目标或冲突；明显无视、反向执行、擅自改成另一件事或直接收束全章，判重大违规。\n"
+        "2. outcome：是否否定、绕开或擅自抹去事件卡与结局骰指定的后果。\n"
+        "3. boundary：是否让未入场的名单外角色直接出现、发言、行动或直接影响现场。\n"
+        "4. role：演员是否替其他角色说话、行动、宣布重大决定、写别人的内心；是否写旁白/标题、出戏、自称模型或提到骰子/选项/提示词/选项编号等幕后词。\n"
+        "5. character：是否明显违背该角色自己的性格、说话方式、秘密边界或世界规则。符合角色的试探、讽刺、情绪反应不因语气强硬而判错。\n"
+        "6. continuity：是否与紧邻的前文或同场其他演员刚发生的动作、台词矛盾，或把别人的秘密当作已知信息。\n"
+        "轻微措辞、篇幅略长、可继续打磨但不能实质破坏导演走向的问题记为 minor，不阻止通过。\n"
+    )
+    if stage == "actor":
+        own = render_character_full(character) if character is not None else ""
+        previous = "\n\n".join(
+            f"【{line.get('character')}刚刚的表演】\n{line.get('text')}" for line in (prior_dialogue or [])
+        ) or "（这是本轮第一位入戏者，之前没有同场表演。）"
+        task = (
+            f"【审查对象】演员「{character.name if character is not None else ''}」本轮的表演草稿。\n"
+            "审查标准：只要该演员以本人身份积极回应导演走向、没有严重越界即可通过。不要把整条导演走向要求成必须由这一位演员单独完成。\n"
+        )
+        materials = "\n\n".join([
+            task,
+            "【导演本轮定下的走向（最高依据）】\n" + direction,
+            f"【事件卡】[{category}] {event}\n【结局骰】1d6={outcome.get('roll')} → {outcome.get('name')}：{outcome.get('description')}",
+            "【出镜名单与入戏顺序】\n" + " → ".join(item.name for item in cast),
+            "【该演员的角色卡】\n" + own,
+            "【此前同场已发生的表演】\n" + previous,
+            "【待审查草稿】\n" + draft,
+        ])
+    else:
+        performances = "\n\n".join(f"【{line.get('character')}】\n{line.get('text')}" for line in (prior_dialogue or []))
+        task = (
+            "【审查对象】旁白最终正文草稿（不是单个演员的台词）。\n"
+            "审查标准：事件、结局与导演走向必须作为正文实际发生；如果演员素材与导演走向或事件、结局冲突，旁白应服从它们并在正文中修正。"
+            "检查最终文本是否让名单外角色直接出场、是否明确违背导演核心走向、是否出现幕后词或章节标题、是否把明显违规表演当作事实保留。"
+            "正常润色、压缩、合并台词不算违规。\n"
+        )
+        materials = "\n\n".join([
+            task,
+            "【导演本轮定下的走向（最高依据）】\n" + direction,
+            f"【事件卡】[{category}] {event}\n【结局骰】1d6={outcome.get('roll')} → {outcome.get('name')}：{outcome.get('description')}",
+            "【出镜名单与入戏顺序】\n" + " → ".join(item.name for item in cast),
+            "【本轮演员表演（供核对，不要求全部照抄）】\n" + performances,
+            "【待审查旁白草稿】\n" + draft,
+        ])
+    schema = (
+        "【输出格式】只输出如下结构的 JSON 对象（不要代码块标记）：\n"
+        '{"pass": true, "score": 95, "summary": "一句话结论", "violations": []}\n'
+        "不通过时：\n"
+        '{"pass": false, "score": 40, "summary": "一句话结论", "violations": ['
+        '{"code": "direction_ignored|direction_contradicted|event_outcome_violated|other_character_controlled|outsider_entered|role_break|setting_violated|continuity_violated|other",'
+        ' "severity": "major|minor", "quote": "草稿原句（最多50字）", "reason": "为什么违规", "fix": "具体怎么改"}]}\n'
+        "pass 必须是 JSON 布尔值；有 major 违规必须 pass=false。没有发现问题则 pass=true、violations=[]。score 为 0–100 整数。"
+    )
+    return _messages(system, materials + "\n\n" + rules + "\n" + schema)
+
+
 def build_summary_messages(
     project: Project,
     old_summary: str,

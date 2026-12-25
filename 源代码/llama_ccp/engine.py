@@ -33,8 +33,10 @@ from .prompts import (
     build_director_messages,
     build_narrator_messages,
     build_relations_messages,
+    build_reviewer_messages,
     build_summary_messages,
 )
+from .review import ReviewParseError, parse_review, review_feedback, summarize_run
 from .rng import choose_branch, draw_event, fork_rng, pick_cast, roll_outcome, round_rng
 from .terrain import ensure_terrain, load_terrain, terrain_summary
 from . import shorthand as shorthand_mod
@@ -60,6 +62,7 @@ _PURPOSE_LABELS = {
     "relations": "关系评估",
     "summary": "前情摘要",
     "description": "角色描写",
+    "reviewer": "独立审查",
     "embedding": "向量嵌入（写入）",
     "memory_recall": "向量嵌入（检索）",
 }
@@ -397,7 +400,38 @@ class NovelEngine:
         if purpose == "actor" and character:
             actors = routing.get("actors") or {}
             return str(actors.get(character) or routing.get("actor", "primary"))
+        if purpose == "reviewer":
+            route, _independent = self._reviewer_route_for(character)
+            if route:
+                return route
+            return str(routing.get("reviewer") or "primary")
         return str(routing.get(purpose, "primary"))
+
+    def _reviewer_route_for(self, character: str | None = None) -> tuple[str | None, bool]:
+        """Choose the independent reviewer model and report whether it differs from the reviewed role.
+
+        "auto" tries to select a configured route different from the actor
+        (or narrator for final prose). Tests/local-only installs without a
+        second route therefore skip review instead of silently using the actor
+        model. An explicitly configured route is honoured even if it matches.
+        """
+        routing = self.settings.get("routing") or {}
+        configured = str(routing.get("reviewer") or "auto")
+        if character:
+            reviewed_route = self.route_for("actor", character)
+        else:
+            reviewed_route = str(routing.get("narrator") or "primary")
+        if configured != "auto":
+            return configured, configured != reviewed_route
+        candidates: list[str] = []
+        if self.utility_llm is not None:
+            candidates.append("utility")
+        candidates.append("primary")
+        candidates.extend(str(name) for name in (self.settings.get("providers") or {}))
+        for candidate in candidates:
+            if candidate != reviewed_route:
+                return candidate, True
+        return None, False
 
     def _select_client(self, purpose: str, character: str | None = None) -> Any:
         return self._provider_client(self.route_for(purpose, character))
@@ -410,6 +444,8 @@ class NovelEngine:
             return min(base, 0.55)
         if purpose == "relations":
             return min(base, 0.25)
+        if purpose == "reviewer":
+            return min(base, 0.1)
         return base
 
     def _call(
@@ -897,6 +933,61 @@ class NovelEngine:
             "导演连续两次安排未入选角色出场或未给出足够合规走向，这一轮已中止且没有保存。请重试，或在 world.json 里检查事件卡。"
         )
 
+    def _run_review(
+        self,
+        *,
+        stage: str,
+        draft: str,
+        direction: str,
+        category: str,
+        event: str,
+        outcome: dict[str, Any],
+        cast: list[Character],
+        character: Character | None = None,
+        prior_dialogue: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Call the independent reviewer model once and parse its structured verdict."""
+        if not bool((self.settings.get("features") or {}).get("independent_review", True)):
+            return {"stage": stage, "status": "skipped", "reason": "feature_disabled"}
+        char_name = character.name if character is not None else None
+        route, independent = self._reviewer_route_for(char_name)
+        if route is None:
+            return {
+                "stage": stage, "status": "skipped", "reason": "no_independent_model", "independent": False,
+                **({"actor": char_name} if char_name else {}),
+            }
+        if not independent:
+            self._emit("独立审查提示：审查模型与被审查对象共用同一路由，本次不具备模型独立性。请在模型中心更换审查模型。")
+        messages = build_reviewer_messages(
+            self.project, cast, stage=stage, direction=direction, category=category, event=event,
+            outcome=outcome, draft=draft, character=character, prior_dialogue=prior_dialogue or [],
+        )
+        label = (f"独立审查 · {char_name}表演" if char_name else "独立审查 · 旁白正文") + f"（{route}）"
+        raw = self._call("reviewer", messages[0]["content"], messages[1]["content"], label=label, character=char_name)
+        try:
+            review = parse_review(raw)
+        except ReviewParseError as exc:
+            raise EngineError(
+                f"独立审查模型返回了无法解析的结果，本轮尚未保存。{exc}。模型原始输出片段：{raw[:240]}"
+            ) from exc
+        client = self._provider_client(route)
+        return {
+            "stage": stage, "status": "passed" if review["approved"] else "rejected",
+            "independent": bool(independent), "reviewer_route": route,
+            "reviewer_model": str(getattr(client, "model_name", type(client).__name__)),
+            "review": review, **({"actor": char_name} if char_name else {}),
+        }
+
+    def _review_or_raise(self, result: dict[str, Any], *, label: str) -> None:
+        if result["status"] == "rejected":
+            reasons = "；".join(
+                f"{item.get('code_label')}: {item.get('reason')}" for item in result["review"].get("violations", [])[:3]
+            )
+            raise EngineError(f"{label}连续若干稿未通过独立审查，本轮中止且没有保存：{reasons or '未满足导演要求'}")
+        if result["status"] == "skipped":
+            reason = "独立审查已关闭" if result.get("reason") == "feature_disabled" else "没有与演员/旁白路由不同的可用审查模型"
+            self._emit(f"[独立审查未执行] {reason}；本轮标记为未审查。")
+
     def _actor_turn(
         self,
         character: Character,
@@ -913,42 +1004,54 @@ class NovelEngine:
         relation_directives: str = "",
         terrain_context: str = "",
         shorthand_context: str = "",
-    ) -> str:
-        messages = build_actor_messages(
-            self.project,
-            character,
-            self.characters,
-            cast,
-            history,
-            category,
-            event,
-            outcome,
-            direction,
-            prior_dialogue,
-            note,
-            self.generation,
-            memories,
-            fork_context=fork_context,
-            relation_directives=relation_directives,
-            terrain_context=terrain_context,
-            shorthand_context=shorthand_context,
-        )
-        raw = self._call(
-            "actor",
-            messages[0]["content"],
-            messages[1]["content"],
-            label=(
-                f"第 {fork_context['number']} 章 · 剧情分叉 {fork_context['fork_index']} · 「{character.name}」继续入戏"
-                if fork_context
-                else f"{character.name} 入戏表演"
-            ),
-            character=character.name,
-        )
-        text = _strip_prose_wrappers(raw)
-        text = re.sub(rf"^(?:【{re.escape(character.name)}】|{re.escape(character.name)})\s*[:：]\s*", "", text).strip()
-        if not text:
-            raise EngineError(f"角色「{character.name}」没有给出有效的表演，请重试这一轮")
-        return text
+    ) -> tuple[str, dict[str, Any]]:
+        review_retries = max(0, int(self.generation.get("review_retries", 1)))
+        total_attempts = review_retries + 1
+        reviews: list[dict[str, Any]] = []
+        meta: dict[str, Any] = {}
+        for attempt in range(1, total_attempts + 1):
+            messages = build_actor_messages(
+                self.project, character, self.characters, cast, history, category, event, outcome, direction,
+                prior_dialogue, note, self.generation, memories, fork_context=fork_context,
+                relation_directives=relation_directives, terrain_context=terrain_context,
+                shorthand_context=shorthand_context,
+            )
+            if reviews:
+                messages[1]["content"] += "\n\n" + review_feedback(reviews[-1], stage="actor")
+            raw = self._call(
+                "actor",
+                messages[0]["content"],
+                messages[1]["content"],
+                label=(
+                    f"第 {fork_context['number']} 章 · 剧情分叉 {fork_context['fork_index']} · 「{character.name}」继续入戏"
+                    + (f" · 第{attempt}稿" if attempt > 1 else "")
+                    if fork_context
+                    else f"{character.name} 入戏表演" + (f" · 第{attempt}稿" if attempt > 1 else "")
+                ),
+                character=character.name,
+            )
+            text = _strip_prose_wrappers(raw)
+            text = re.sub(rf"^(?:【{re.escape(character.name)}】|{re.escape(character.name)})\s*[:：]\s*", "", text).strip()
+            if not text:
+                raise EngineError(f"角色「{character.name}」没有给出有效的表演，请重试这一轮")
+            meta = self._run_review(
+                stage="actor", draft=text, direction=direction, category=category, event=event,
+                outcome=outcome, cast=cast, character=character, prior_dialogue=prior_dialogue,
+            )
+            if meta["status"] == "skipped":
+                meta.update({"actor": character.name, "attempts": attempt})
+                return text, meta
+            reviews.append(meta["review"])
+            if meta["status"] == "passed":
+                meta.update({"actor": character.name, "attempts": attempt, "reviews": reviews})
+                return text, meta
+            if attempt < total_attempts:
+                self._emit(f"第 {self._active_round or '?'} 章 · 「{character.name}」第 {attempt} 稿未通过独立审查，正在带修改意见重写…")
+                continue
+        last = meta.get("review") or {}
+        meta.update({"actor": character.name, "attempts": total_attempts, "reviews": reviews})
+        self._review_or_raise(meta, label=f"角色「{character.name}」的表演")
+        return text, meta
 
     def _narrate(
         self,
@@ -964,38 +1067,51 @@ class NovelEngine:
         relation_directives: str = "",
         terrain_context: str = "",
         shorthand_context: str = "",
-    ) -> str:
-        messages = build_narrator_messages(
-            self.project,
-            self.characters,
-            history,
-            category,
-            event,
-            outcome,
-            direction,
-            cast,
-            dialogue,
-            note,
-            self.generation,
-            fork_context=fork_context,
-            relation_directives=relation_directives,
-            terrain_context=terrain_context,
-            shorthand_context=shorthand_context,
-        )
-        raw = self._call(
-            "narrator",
-            messages[0]["content"],
-            messages[1]["content"],
-            label=(
-                f"第 {fork_context['number']} 章 · 剧情分叉 {fork_context['fork_index']} · 旁白续写正文"
-                if fork_context
-                else "旁白写成正文"
-            ),
-        )
-        prose = _strip_prose_wrappers(raw)
-        if not prose:
-            raise EngineError("旁白没有生成有效正文，请重试这一轮")
-        return prose
+    ) -> tuple[str, dict[str, Any]]:
+        review_retries = max(0, int(self.generation.get("review_retries", 1)))
+        total_attempts = review_retries + 1
+        reviews: list[dict[str, Any]] = []
+        meta: dict[str, Any] = {}
+        prose = ""
+        for attempt in range(1, total_attempts + 1):
+            messages = build_narrator_messages(
+                self.project, self.characters, history, category, event, outcome, direction, cast, dialogue,
+                note, self.generation, fork_context=fork_context, relation_directives=relation_directives,
+                terrain_context=terrain_context, shorthand_context=shorthand_context,
+            )
+            if reviews:
+                messages[1]["content"] += "\n\n" + review_feedback(reviews[-1], stage="narrator")
+            raw = self._call(
+                "narrator",
+                messages[0]["content"],
+                messages[1]["content"],
+                label=(
+                    f"第 {fork_context['number']} 章 · 剧情分叉 {fork_context['fork_index']} · 旁白续写正文"
+                    + (f" · 第{attempt}稿" if attempt > 1 else "")
+                    if fork_context
+                    else "旁白写成正文" + (f" · 第{attempt}稿" if attempt > 1 else "")
+                ),
+            )
+            prose = _strip_prose_wrappers(raw)
+            if not prose:
+                raise EngineError("旁白没有生成有效正文，请重试这一轮")
+            meta = self._run_review(
+                stage="narrator", draft=prose, direction=direction, category=category, event=event,
+                outcome=outcome, cast=cast, prior_dialogue=dialogue,
+            )
+            if meta["status"] == "skipped":
+                meta.update({"attempts": attempt})
+                return prose, meta
+            reviews.append(meta["review"])
+            if meta["status"] == "passed":
+                meta.update({"attempts": attempt, "reviews": reviews})
+                return prose, meta
+            if attempt < total_attempts:
+                self._emit(f"第 {self._active_round or '?'} 章 · 旁白第 {attempt} 稿未通过独立审查，正在按意见重写正文…")
+                continue
+        meta.update({"attempts": total_attempts, "reviews": reviews})
+        self._review_or_raise(meta, label="旁白正文")
+        return prose, meta
 
     def _round_llm_ms(self, number: int) -> float:
         return sum(
@@ -1318,21 +1434,24 @@ class NovelEngine:
 
             summary_upto = int(self.state.get("summary_upto_round") or 0)
             dialogue: list[dict[str, str]] = []
+            review_items: list[dict[str, Any]] = []
             for character in cast:
                 self._emit(f"第 {number} 章 · 「{character.name}」正在入戏表演…")
                 memories: list[dict[str, Any]] = []
                 if summary_upto > 0 and self._memory_enabled():
                     query = f"{character.name} 在第 {number} 章面对：{event}\n本轮走向：{direction}"
                     memories = self._recall(character.name, query, summary_upto)
-                text = self._actor_turn(
+                text, review_info = self._actor_turn(
                     character, cast, history, category, event, outcome, direction, dialogue, note, memories,
                     relation_directives=relation_directives, terrain_context=terrain_context,
                     shorthand_context=shorthand_context,
                 )
                 dialogue.append({"character": character.name, "text": text})
+                review_items.append(review_info)
 
             self._emit(f"第 {number} 章 · 旁白正在写成正文…")
-            prose = self._narrate(cast, history, category, event, outcome, direction, dialogue, note, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
+            prose, narration_review = self._narrate(cast, history, category, event, outcome, direction, dialogue, note, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
+            review_items.append(narration_review)
         except Exception:
             self._timing_buffer = []
             self._active_round = None
@@ -1355,6 +1474,7 @@ class NovelEngine:
             "dialogue": dialogue,
             "prose": prose,
             "terrain": terrain_summary(terrain) if terrain else None,
+            "independent_review": summarize_run(review_items),
         }
         self.state["rounds"].append(record)
         self._flush_timings()
@@ -1462,6 +1582,7 @@ class NovelEngine:
         self._active_round = number
         self.last_step_action = None
         llm_before = self._round_llm_ms(number)
+        review_items: list[dict[str, Any]] = []
         history = self._fork_history_text(record, fork_index)
         terrain = load_terrain(self.project_dir, number) or self._terrain_for(
             number, self.state["rounds"][-2].get("prose", "") if len(self.state["rounds"]) > 1 else ""
@@ -1494,7 +1615,7 @@ class NovelEngine:
                     except Exception as exc:  # memory recall must never block prose
                         self._emit(f"[提示] 角色长期记忆检索失败，本轮只用最近正文：{exc}")
                         memories = []
-                text = self._actor_turn(
+                text, review_info = self._actor_turn(
                     character,
                     cast,
                     history,
@@ -1511,10 +1632,12 @@ class NovelEngine:
                     shorthand_context=shorthand_context,
                 )
                 dialogue.append({"character": character.name, "text": text})
+                review_items.append(review_info)
             self._emit(f"第 {number} 章 · 剧情分叉 {fork_index} · 旁白继续写成正文…")
-            prose = self._narrate(
+            prose, narration_review = self._narrate(
                 cast, history, category, event, outcome, direction, dialogue, note, fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context
             )
+            review_items.append(narration_review)
         except Exception:
             self._timing_buffer = []
             self._active_round = None
@@ -1537,8 +1660,10 @@ class NovelEngine:
             "words_added": added_chars,
             "words_total": new_total,
             "target_chars": target,
+            "independent_review": summarize_run(review_items),
         }
         forks.append(fork_entry)
+        record["independent_review"] = fork_entry["independent_review"]
         record["prose"] = combined
         record["word_count"] = new_total
         segment_record = {
@@ -1556,6 +1681,7 @@ class NovelEngine:
             "manual_relation_changes": manual_relations,
             "dialogue": dialogue,
             "prose": prose,
+            "independent_review": fork_entry["independent_review"],
         }
         self._flush_timings()
         self._save_state()
@@ -1641,7 +1767,7 @@ class NovelEngine:
     # ---- timing report --------------------------------------------------
     def timing_report(self) -> dict[str, Any]:
         timings = [entry for entry in self.state.get("timings", []) if isinstance(entry, dict)]
-        order = ["director", "actor", "narrator", "relations", "summary", "description", "embedding", "memory_recall"]
+        order = ["director", "actor", "reviewer", "narrator", "relations", "summary", "description", "embedding", "memory_recall"]
         purposes = list(order) + sorted({str(entry.get("purpose")) for entry in timings if entry.get("purpose") not in order})
         rows: list[dict[str, Any]] = []
         total_wall_ms = sum(float(entry.get("wall_ms") or 0) for entry in timings)

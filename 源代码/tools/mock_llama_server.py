@@ -184,6 +184,8 @@ def _embedding_for_text(text: str, dim: int = 64) -> list[float]:
 def mock_reply(messages: list[dict[str, str]], state: MockState) -> str:
     system = "\n".join(item["content"] for item in messages if item.get("role") == "system")
     user = "\n".join(item["content"] for item in messages if item.get("role") == "user")
+    if "独立演出审查员" in system:
+        return json.dumps({"pass": True, "score": 95, "summary": "离线 mock 审查通过", "violations": []}, ensure_ascii=False)
     if "长篇小说导演" in system:
         return _director_reply(user, state.next_chapter())
     if "中的角色「" in system and "从现在起你只以这个角色" in system:

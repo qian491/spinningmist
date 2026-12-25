@@ -88,6 +88,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
             "summary": 320,
             "description": 300,
             "relations": 360,
+            "reviewer": 480,
         },
     },
     "generation": {
@@ -100,6 +101,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "description_chars": 90,
         "summary_max_chars": 220,
         "history_chars": 2200,
+        "review_retries": 1,
     },
     "embedding": {
         "enabled": True,
@@ -123,6 +125,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "memory": True,
         "memory_top_k": 3,
         "relationship_max_delta": 12,
+        "independent_review": True,
     },
     "routing": {
         "director": "primary",
@@ -132,6 +135,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "summary": "primary",
         "relations": "primary",
         "inspector": "primary",
+        "reviewer": "auto",
         "actors": {},
     },
     "providers": {},
@@ -599,7 +603,7 @@ def load_settings(project_dir: Path) -> dict[str, Any]:
         raise ConfigError("settings.json 的 llm.max_retries 必须是非负整数")
     if not isinstance(llm.get("extra_body"), dict):
         raise ConfigError("settings.json 的 llm.extra_body 应该是 JSON 对象")
-    for purpose in ("director", "actor", "narrator", "summary", "description", "relations"):
+    for purpose in ("director", "actor", "narrator", "summary", "description", "relations", "reviewer"):
         value = llm["max_tokens"].get(purpose)
         if not isinstance(value, int) or value <= 0:
             raise ConfigError(f"settings.json 的 llm.max_tokens.{purpose} 必须是正整数")
@@ -614,6 +618,7 @@ def load_settings(project_dir: Path) -> dict[str, Any]:
         "description_chars": (30, 3000),
         "summary_max_chars": (50, 5000),
         "history_chars": (300, 100000),
+        "review_retries": (0, 3),
     }
     for key, (low, high) in limits.items():
         value = gen.get(key)
@@ -642,7 +647,7 @@ def load_settings(project_dir: Path) -> dict[str, Any]:
         raise ConfigError("settings.json 的 embedding.pooling 只能是 mean / cls / last / rank / none")
 
     features = settings["features"]
-    for key in ("relations", "relations_llm", "memory"):
+    for key in ("relations", "relations_llm", "memory", "independent_review"):
         if not isinstance(features.get(key), bool):
             raise ConfigError(f"settings.json 的 features.{key} 必须是 true 或 false")
     if not isinstance(features.get("memory_top_k"), int) or not (1 <= features["memory_top_k"] <= 20):
@@ -680,10 +685,12 @@ def load_settings(project_dir: Path) -> dict[str, Any]:
                 if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                     raise ConfigError(f"settings.json 的 providers.{name}.max_tokens.{purpose} 必须是正整数")
     allowed_routes = {"primary", "utility"} | set(providers.keys())
-    for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector"):
-        if routing.get(purpose) not in allowed_routes:
+    for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector", "reviewer"):
+        allowed_for_purpose = allowed_routes | ({"auto"} if purpose == "reviewer" else set())
+        if routing.get(purpose) not in allowed_for_purpose:
+            choices = sorted(allowed_for_purpose)
             raise ConfigError(
-                f"settings.json 的 routing.{purpose} 必须是 primary、utility 或已配置的 providers 名称（当前可用：{'、'.join(sorted(allowed_routes))}）"
+                f"settings.json 的 routing.{purpose} 必须是 {'、'.join(choices)} 之一"
             )
     actors = routing.get("actors", {})
     if not isinstance(actors, dict):
