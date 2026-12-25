@@ -57,7 +57,7 @@ spinning mist/
 ```powershell
 cd 源代码
 python -X utf8 novel.py ui --port 8781 --no-open --project projects\spinning_mist_01
-# 浏览器打开 http://127.0.0.1:8781/ide
+
 ```
 
 - `python -X utf8 novel.py --help` 查看 CLI 子命令。
