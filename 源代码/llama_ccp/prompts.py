@@ -90,6 +90,16 @@ def render_short_sketch(character: Character) -> str:
     return "- " + "；".join(bits)
 
 
+def render_character_review(character: Character) -> str:
+    """Compact reviewer-only character brief; relations come from shorthand context."""
+    fields = [
+        ("身份", character.role), ("性别", character.gender), ("年龄", character.age),
+        ("性格", character.personality), ("说话", character.voice), ("目标", character.goal),
+        ("恐惧", character.fear), ("秘密边界", character.secret),
+    ]
+    return f"[{character.name}] " + "｜".join(f"{label}:{value}" for label, value in fields if value)
+
+
 def _messages(system: str, user: str) -> list[dict[str, str]]:
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
@@ -439,6 +449,7 @@ def build_reviewer_messages(
     draft: str,
     character: Character | None = None,
     prior_dialogue: list[dict[str, str]] | None = None,
+    shorthand_context: str = "",
 ) -> list[dict[str, str]]:
     """Prompt for the independent reviewer model (actor performance or final prose)."""
     cast_names = "、".join(item.name for item in cast)
@@ -459,7 +470,7 @@ def build_reviewer_messages(
         "轻微措辞、篇幅略长、可继续打磨但不能实质破坏导演走向的问题记为 minor，不阻止通过。\n"
     )
     if stage == "actor":
-        own = render_character_full(character) if character is not None else ""
+        own = render_character_review(character) if character is not None else ""
         previous = "\n\n".join(
             f"【{line.get('character')}刚刚的表演】\n{line.get('text')}" for line in (prior_dialogue or [])
         ) or "（这是本轮第一位入戏者，之前没有同场表演。）"
@@ -472,7 +483,8 @@ def build_reviewer_messages(
             "【导演本轮定下的走向（最高依据）】\n" + direction,
             f"【事件卡】[{category}] {event}\n【结局骰】1d6={outcome.get('roll')} → {outcome.get('name')}：{outcome.get('description')}",
             "【出镜名单与入戏顺序】\n" + " → ".join(item.name for item in cast),
-            "【该演员的角色卡】\n" + own,
+            shorthand_context or "（本轮没有额外速记上下文）",
+            "【该演员的审查卡（关系速记见上）】\n" + own,
             "【此前同场已发生的表演】\n" + previous,
             "【待审查草稿】\n" + draft,
         ])
@@ -489,6 +501,7 @@ def build_reviewer_messages(
             "【导演本轮定下的走向（最高依据）】\n" + direction,
             f"【事件卡】[{category}] {event}\n【结局骰】1d6={outcome.get('roll')} → {outcome.get('name')}：{outcome.get('description')}",
             "【出镜名单与入戏顺序】\n" + " → ".join(item.name for item in cast),
+            shorthand_context or "（本轮没有额外速记上下文）",
             "【本轮演员表演（供核对，不要求全部照抄）】\n" + performances,
             "【待审查旁白草稿】\n" + draft,
         ])

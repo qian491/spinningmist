@@ -945,6 +945,7 @@ class NovelEngine:
         cast: list[Character],
         character: Character | None = None,
         prior_dialogue: list[dict[str, str]] | None = None,
+        shorthand_context: str = "",
     ) -> dict[str, Any]:
         """Call the independent reviewer model once and parse its structured verdict."""
         if not bool((self.settings.get("features") or {}).get("independent_review", True)):
@@ -961,6 +962,7 @@ class NovelEngine:
         messages = build_reviewer_messages(
             self.project, cast, stage=stage, direction=direction, category=category, event=event,
             outcome=outcome, draft=draft, character=character, prior_dialogue=prior_dialogue or [],
+            shorthand_context=shorthand_context,
         )
         label = (f"独立审查 · {char_name}表演" if char_name else "独立审查 · 旁白正文") + f"（{route}）"
         raw = self._call("reviewer", messages[0]["content"], messages[1]["content"], label=label, character=char_name)
@@ -1037,6 +1039,7 @@ class NovelEngine:
             meta = self._run_review(
                 stage="actor", draft=text, direction=direction, category=category, event=event,
                 outcome=outcome, cast=cast, character=character, prior_dialogue=prior_dialogue,
+                shorthand_context=shorthand_context,
             )
             if meta["status"] == "skipped":
                 meta.update({"actor": character.name, "attempts": attempt})
@@ -1097,7 +1100,7 @@ class NovelEngine:
                 raise EngineError("旁白没有生成有效正文，请重试这一轮")
             meta = self._run_review(
                 stage="narrator", draft=prose, direction=direction, category=category, event=event,
-                outcome=outcome, cast=cast, prior_dialogue=dialogue,
+                outcome=outcome, cast=cast, prior_dialogue=dialogue, shorthand_context=shorthand_context,
             )
             if meta["status"] == "skipped":
                 meta.update({"attempts": attempt})
@@ -1412,7 +1415,7 @@ class NovelEngine:
             previous_text = self.state["rounds"][-1].get("prose", "") if self.state["rounds"] else ""
             terrain = self._terrain_for(number, previous_text)
             terrain_context = terrain["prompt"] if terrain else ""
-            shorthand_context, _bindings_entry = self._shorthand_prepare(number, cast, terrain, 0)
+            shorthand_context, bindings_entry = self._shorthand_prepare(number, cast, terrain, 0)
 
             self._emit(f"第 {number} 章 · 导演正在设计 {self.generation['options_count']} 个剧情分支…（先选角并排定人物出场顺序）")
             options, appearance_order, cast = self._plan_options(
@@ -1425,6 +1428,7 @@ class NovelEngine:
                 rolls[:] = [entry for entry in rolls if entry.get("kind") != "cast"]
                 rolls.append({"kind": "cast_order", "label": "导演排定人物出场顺序", "notation": "导演", "result": " → ".join(item.name for item in cast), "source": "director"})
             self._emit("人物出场顺序表（导演）：" + " → ".join(f"{row['order']}.{row['name']}" for row in appearance_order.get("entries", [])))
+            cast_shorthand_context = shorthand_mod.compact_prompt_context(self.shorthand, bindings_entry, focus_names=[item.name for item in cast])
             try:
                 chosen_index, direction, branch_log = choose_branch(rng, options, overrides.get("branch"))
             except ValueError as exc:
@@ -1444,13 +1448,13 @@ class NovelEngine:
                 text, review_info = self._actor_turn(
                     character, cast, history, category, event, outcome, direction, dialogue, note, memories,
                     relation_directives=relation_directives, terrain_context=terrain_context,
-                    shorthand_context=shorthand_context,
+                    shorthand_context=cast_shorthand_context,
                 )
                 dialogue.append({"character": character.name, "text": text})
                 review_items.append(review_info)
 
             self._emit(f"第 {number} 章 · 旁白正在写成正文…")
-            prose, narration_review = self._narrate(cast, history, category, event, outcome, direction, dialogue, note, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
+            prose, narration_review = self._narrate(cast, history, category, event, outcome, direction, dialogue, note, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=cast_shorthand_context)
             review_items.append(narration_review)
         except Exception:
             self._timing_buffer = []
@@ -1590,12 +1594,13 @@ class NovelEngine:
         terrain_context = terrain["prompt"] if terrain else ""
         if terrain and not record.get("terrain"):
             record["terrain"] = terrain_summary(terrain)
-        shorthand_context, _bindings_entry = self._shorthand_prepare(number, cast, terrain, fork_index)
+        shorthand_context, bindings_entry = self._shorthand_prepare(number, cast, terrain, fork_index)
         try:
             self._emit(
                 f"第 {number} 章尚未写满 {target} 字（当前 {current_chars} 字）· 开始剧情分叉 {fork_index}，新字数只续入本章…"
             )
             options, _appearance_order, _selected_cast = self._plan_options(cast, history, category, event, outcome, note, number, fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
+            cast_shorthand_context = shorthand_mod.compact_prompt_context(self.shorthand, bindings_entry, focus_names=[item.name for item in cast])
             try:
                 chosen_index, direction, branch_log = choose_branch(rng, options, branch_override)
             except ValueError as exc:
@@ -1629,13 +1634,13 @@ class NovelEngine:
                     fork_context=fork_context,
                     relation_directives=relation_directives,
                     terrain_context=terrain_context,
-                    shorthand_context=shorthand_context,
+                    shorthand_context=cast_shorthand_context,
                 )
                 dialogue.append({"character": character.name, "text": text})
                 review_items.append(review_info)
             self._emit(f"第 {number} 章 · 剧情分叉 {fork_index} · 旁白继续写成正文…")
             prose, narration_review = self._narrate(
-                cast, history, category, event, outcome, direction, dialogue, note, fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context
+                cast, history, category, event, outcome, direction, dialogue, note, fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=cast_shorthand_context
             )
             review_items.append(narration_review)
         except Exception:

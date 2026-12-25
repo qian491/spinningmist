@@ -1007,6 +1007,7 @@ def compact_prompt_context(
     bindings_entry: dict[str, Any] | None = None,
     events: list[dict[str, Any]] | None = None,
     terrain_meta: dict[str, Any] | None = None,
+    focus_names: list[str] | tuple[str, ...] | None = None,
 ) -> str:
     """Compact prompt dialect: codes + positional values instead of repeated labels.
 
@@ -1014,7 +1015,21 @@ def compact_prompt_context(
     block substantially for local-context prompts. Roster/pending events/anchor
     lines stay human-readable and keep the existing event notation verbatim.
     """
-    roster = ledger.get("roster") or []
+    all_roster = ledger.get("roster") or []
+    focus = {str(name) for name in focus_names} if focus_names is not None else None
+    if focus is not None:
+        # Only onstage actors get the cast-scoped compact block. If forced event
+        # lines mention extra codes, include those roster entries too so every
+        # code in the event remains understandable.
+        pending_now = events if events is not None else (ledger.get("pending_events") or [])
+        pending_text = " ".join(str(item.get("line") or "") for item in pending_now)
+        import re as _re
+        extra_codes = set(_re.findall(r"\b[A-Z]{1,3}\b", pending_text))
+        roster = [item for item in all_roster if item.get("name") in focus or item.get("code") in extra_codes]
+        focus_codes = {item["code"] for item in roster}
+    else:
+        roster = all_roster
+        focus_codes = None
     by_code = {item["code"]: item["name"] for item in roster}
     lines = [
         "【人物速记表（代号用于你内部理解；正文里必须写人物全名，不要输出字母代号）】",
@@ -1024,14 +1039,14 @@ def compact_prompt_context(
     sym_bits = []
     for key, values in (ledger.get("symmetric") or {}).items():
         parts = key.split("|")
-        if len(parts) == 2:
+        if len(parts) == 2 and (focus_codes is None or (parts[0] in focus_codes and parts[1] in focus_codes)):
             sym_bits.append(f"{parts[0]}↔{parts[1]} P{values.get('P', 0)} H{values.get('H', 0)} C{values.get('C', 0)}")
     if sym_bits:
         lines.append("对称｜" + "；".join(sym_bits) + "。")
     dir_bits = []
     for values in (ledger.get("directed") or {}).values():
         a, b = values.get("from"), values.get("to")
-        if not a or not b:
+        if not a or not b or (focus_codes is not None and (a not in focus_codes or b not in focus_codes)):
             continue
         bits = [f"T{values.get('T', 0)}"]
         if int(values.get("D", 0)) > 0:
@@ -1054,6 +1069,8 @@ def compact_prompt_context(
     if bindings_entry:
         anchor_lines = []
         for code, anchor in (bindings_entry.get("bindings") or {}).items():
+            if focus_codes is not None and code not in focus_codes:
+                continue
             desc = (bindings_entry.get("anchors") or {}).get(code, {}).get("description") or anchor
             anchor_lines.append(f"{code}({by_code.get(code, '?')}) @ {anchor} ［{desc}］")
         if anchor_lines:

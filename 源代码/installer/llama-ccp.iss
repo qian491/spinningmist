@@ -1,6 +1,6 @@
 ; Spinning Mist (llama-ccp) - Inno Setup installer script (Windows ARM64)
 #define MyAppName "Spinning Mist"
-#define MyAppVersion "0.6.8"
+#define MyAppVersion "0.6.9"
 #define MyAppPublisher "Spinning Mist"
 #define MyAppExeName "runtime\electron.exe"
 
@@ -24,7 +24,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=arm64
 ArchitecturesInstallIn64BitMode=arm64
-VersionInfoVersion=0.6.8.0
+VersionInfoVersion=0.6.9.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoCompany={#MyAppPublisher}

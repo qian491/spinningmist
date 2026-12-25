@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from llama_ccp import shorthand as sm
+from llama_ccp import prompts as pm
 from llama_ccp.config import load_project
 from llama_ccp.engine import NovelEngine
 from tests.test_llama_ccp import EXAMPLE, FakeEmbedding, FakeLLM
@@ -61,6 +62,32 @@ class ShorthandEfficiencyTests(unittest.TestCase):
                 prompt = next(c["messages"][1]["content"] for c in fake.calls if c["purpose"] == purpose)
                 self.assertIn(item["name"], prompt)
                 self.assertIn("关系码：P=同行", prompt)
+
+    def test_actor_context_is_cast_scoped_and_reviewer_reuses_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "proj"
+            shutil.copytree(EXAMPLE, project)
+            ledger = sm.ensure_shorthand(project)
+            names = [item["name"] for item in ledger["roster"]]
+            focused = sm.compact_prompt_context(ledger, None, None, None, focus_names=names[:2])
+            full = sm.compact_prompt_context(ledger, None, None, None)
+            self.assertLess(len(focused), len(full))
+            self.assertIn(f"{ledger['roster'][0]['code']}={names[0]}", focused)
+            self.assertIn(f"{ledger['roster'][1]['code']}={names[1]}", focused)
+            self.assertNotIn(names[2], focused)
+            # Reviewer prompt receives the same scoped shorthand and no verbose relationship notes.
+            project_obj, chars = load_project(project)
+            actor = chars[0]
+            messages = pm.build_reviewer_messages(
+                project_obj, chars[:2], stage="actor", direction="林雾先查钟楼", category="异兆",
+                event="钟声提前", outcome={"roll": 3, "name": "变数", "description": "出现异常"},
+                draft="我走向钟楼", character=actor, prior_dialogue=[], shorthand_context=focused,
+            )
+            user = messages[1]["content"]
+            self.assertIn(focused, user)
+            self.assertIn(pm.render_character_review(actor), user)
+            self.assertNotIn("【角色卡：", user)
+            self.assertNotIn("人际关系：", user)
 
 
 if __name__ == "__main__":
