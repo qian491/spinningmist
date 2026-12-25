@@ -1065,7 +1065,7 @@ def compact_prompt_context(
 
 
 def expand_mentions(text: str, ledger: dict[str, Any]) -> str:
-    """Expand author-friendly @W / @A codes in a direction note to full character names.
+    """Expand author-friendly shorthand-code mentions in a direction note to full character names.
 
     Only known roster codes are replaced; an unknown @token is left untouched.
     This is for author input only — model prose must always use real names.
