@@ -1,17 +1,22 @@
 {
   "llm": {
     "base_url": "http://127.0.0.1:18090/v1",
-    "model": "llama31-8b",
+    "model": "qwen25-05b",
     "mode": "chat",
     "auto_start": true,
-    "engine_path": "D:\\DeepSeek\\engine\\cpu\\llama-server.exe",
-    "model_path": "D:\\DeepSeek\\models\\Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+    "engine_path": "../../engine/cpu/llama-server.exe",
+    "model_path": "../../models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
     "server": {
       "threads": 8,
-      "ctx_size": 8192,
+      "ctx_size": 4096,
       "parallel": 1,
       "startup_timeout_seconds": 150,
-      "extra_args": ["--no-webui", "--no-warmup", "--log-colors", "off"]
+      "extra_args": [
+        "--no-webui",
+        "--no-warmup",
+        "--log-colors",
+        "off"
+      ]
     },
     "api_key": "",
     "api_key_env": "LLAMA_API_KEY",
@@ -46,16 +51,18 @@
   "embedding": {
     "enabled": true,
     "base_url": "http://127.0.0.1:18092/v1",
-    "model": "bge-m3",
-    "engine_path": "D:\\DeepSeek\\engine\\cpu\\llama-server.exe",
-    "model_path": "D:\\DeepSeek\\models\\bge-m3-Q8_0.gguf",
+    "model": "bge-small-zh-v15",
+    "engine_path": "../../engine/cpu/llama-server.exe",
+    "model_path": "../../models/bge-small-zh-v1.5-q8_0.gguf",
     "auto_start": true,
     "api_key": "",
     "api_key_env": "LLAMA_EMBEDDING_API_KEY",
     "timeout_seconds": 120,
     "batch_size": 16,
     "startup_timeout_seconds": 90,
-    "threads": 8
+    "threads": 8,
+    "ctx_size": 512,
+    "pooling": "cls"
   },
   "features": {
     "relations": true,

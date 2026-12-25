@@ -2,110 +2,101 @@
 
 **本地多角色随机推进小说工作台** · Windows ARM64 · Electron + Python + 多模型
 
-你写世界观、人设和设定；骰子决定事件、结局、出镜角色与分支；本地或云端模型扮演角色、写正文；每章完成后可切块、嵌入并写入角色长期记忆。当前版本 **v0.6.5**。
+你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.6.6**。
 
-## 当前功能
+> 这个仓库是发布目录：`README.md` 只留在根目录，源码在 `源代码/`，安装包在 `安装包/`，使用与构建文档在 `docs/`。源码目录不再混入 README、私人作品、模型权重或运行日志。
 
-- **桌面工作台**：资源管理器、多标签页、章节阅读/编辑、设定文件编辑、关系图、长期记忆检索、时间花费、底部流式现场/控制台/输出面板、命令面板与快捷键。
-- **小说生成**：事件/结局骰子、每轮候选分支、出镜角色选择、手动指定骰子、流式显示；未写满目标字数时自动剧情分叉续写，写满后开启新章；支持并发编辑时的安全合并与排队生成。
-- **角色与关系**：角色卡、初始关系数值（信任/好感/张力）、有向关系与事件、关系矩阵、人物速记表与地形锚点。
-- **控制台**（底部面板「控制台」）：`help` / `status` / `projects` / `open` / `get` / `set` / `ls` / `quick` / `generate` / `run` / `export` / `clear`；支持 `quick` 常用设定速览、`ls` 字段发现、28 个中英文别名、Tab 动态补全、原值→新值回显；写入经过与设定编辑器相同的校验。
-- **人名缩写表**：每个作品在速记表 `shorthand.json` 与 `settings.shorthand` 自动拥有「人名缩写表规则」；角色在控制台默认使用 `L/S/G/B` 等缩写（如 `set character L role 领航员`、`set relation L S tension 72`），也接受全名与数字索引；新建角色自动同步简称（如「陆遥」加入后得到 `M`）。
-- **角色演员模型**：资源管理器「角色与素材」每个角色下方可直接挑选/切换演员模型（跟随默认、本地、第二本地模型或已配置云端接口）；新建角色随人物创建演员模型并自动获得关系对。模型中心只保留 7 个环节路由（含「角色演员（默认）」）；保存环节路由不会覆盖 `routing.actors`。
-- **模型中心**：本地 GGUF 自动扫描、按需启动 `llama-server`；云端 API 接口管理（DeepSeek / OpenAI / 硅基流动 / 通义千问 / Kimi / OpenRouter / 自定义）；按环节路由；生成与嵌入模型下载、断点续传、本地模型切换、记忆向量重建。
-- **外部文本导入**：TXT / Markdown / HTML / DOCX 自动分章、预览，导入为新项目或追加到已有项目。
-- **导出与备份**：Markdown / TXT 导出；项目归档与恢复；项目库收藏、标签、克隆、重命名、删除。
+## v0.6.6 更新重点
+
+- **原生角色单卡**：每个角色一个 `characters/<角色名>/character.json`，配 `characters/index.json`；兼容旧的聚合 `characters.json` 镜像。角色演员只读取自己的完整角色卡。
+- **导演选角与人物出场顺序表**：新章节由导演模型从全部候选角色中决定实际出场的 1～`generation.actors_per_round` 人及登场顺序，先输出【人物出场顺序表】，再输出【剧情走向】。事件点名的角色必须入表；演员严格按表依次入戏，剧情分叉沿用本章名单与顺序。旧的缺少顺序表的章节显示为“旧章回填”，非法输出自动回退到加权骰选。
+- **永久删除项目**：项目库的普通项目和归档项目均可永久删除；必须输入完整项目标题确认。生成中或存在排队/归档任务时拒绝删除；删除会清理项目目录、元数据、引擎缓存、任务与临时沙盒，不进入归档。
+- **新电脑开箱可用**：安装包随附 Windows ARM64 CPU 版 llama.cpp 推理引擎（`engine/cpu/`，约 26 MB）；新项目的引擎路径和首选小模型路径改为相对路径，不再硬编码开发机的 `D:\DeepSeek`。旧项目绝对路径失效时自动回退到随附引擎。
+- **无模型引导**：全新安装可以没有项目、没有本地模型直接启动；模型中心显示新手引导，可下载 GGUF 后设为当前模型，或直接配置云端 API。缺失模型时的提示直接指向“模型下载”或“云端 API”。
+- **启动画面**：只显示友好状态，不再把本机内部服务地址 `127.0.0.1:8765` 显示在启动界面；诊断日志仍保留地址。
+
+## 功能
+
+- **桌面工作台**：资源管理器、多标签页、章节阅读/编辑、设定文件编辑、人物出场顺序表、关系图、长期记忆、时间花费、底部流式现场/控制台/输出面板、命令面板与快捷键。
+- **小说生成**：事件/结局骰子，导演选角并生成候选剧情走向，手动指定骰子，流式显示；未写满目标字数时进行章内剧情分叉续写，写满后开启新章；支持并发编辑安全合并与生成排队。
+- **角色与关系**：角色卡、初始关系（信任/好感/张力）、有向关系、关系矩阵、人物速记表、地形锚点与 3DGS 地形。
+- **模型中心**：本地 GGUF 自动扫描、小模型下载/断点续传、生成与嵌入模型按需启动、记忆向量重建；DeepSeek、OpenAI、硅基流动、通义千问、Kimi、OpenRouter 和自定义 OpenAI 兼容接口；按环节分工与逐角色演员模型。
+- **外部文本导入**：TXT / Markdown / HTML / DOCX 自动分章，导入为新项目或追加。
+- **导出与备份**：Markdown / TXT 导出，项目归档/恢复，收藏、标签、克隆、重命名，以及永久删除。
 
 ## 目录结构
 
 ```text
-spinning mist/
-├─ README.md                       ← 本说明
-├─ 安装包/
-│  ├─ SpinningMist-Setup-0.6.5.exe 最新安装包（132.4 MB）
-│  └─ SHA256SUMS.txt              安装包校验值
-└─ 源代码/
-   ├─ README.md                   源代码说明（导航 + 快速运行）
-   ├─ docs/                       分篇文档：功能概览 / 运行与使用 / 测试与构建
-   ├─ novel.py                    程序入口（CLI / Web 工作台）
-   ├─ llama_ccp/                  Python 后端与 IDE 前端（llama_ccp/web/ide）
-   ├─ desktop/                    Electron 桌面壳、图标生成脚本与图标资产
-   ├─ installer/                  Inno Setup 安装脚本
-   ├─ tools/                      模型下载、mock 模型服务、启动器等工具
-   ├─ tests/                      104 项 unittest 测试
-   ├─ templates/、examples/       空白项目模板与示例作品
-   ├─ projects/                   当前工作区的 2 个作品快照（spinning_mist_01、02）
-   ├─ logs/                       界面截图存档
-   ├─ start-desktop.cmd           源码启动脚本（需先构建 dist）
-   └─ 启动 Spinning Mist.bat      源码启动脚本（同上）
+.
+├─ README.md                         本说明（只在仓库根目录保留 README）
+├─ docs/
+│  ├─ FEATURES.md                    功能说明
+│  ├─ USAGE.md                       运行、模型配置与操作说明
+│  └─ DEVELOPMENT.md                 模块地图、测试与打包
+├─ 源代码/
+│  ├─ novel.py                       CLI / Web 后端入口
+│  ├─ llama_ccp/                     Python 后端与原生 JS/CSS 前端
+│  │  ├─ engine.py / prompts.py / staging.py
+│  │  ├─ config.py / web.py / server.py / model_hub.py
+│  │  └─ web/ide/                    Electron 中的原生工作台
+│  ├─ desktop/                       Electron 主进程、启动画面、图标
+│  ├─ installer/                     Inno Setup 6 安装脚本
+│  ├─ tools/                         模型下载、mock 模型服务等
+│  ├─ tests/                         123 项 unittest
+│  ├─ templates/、examples/           空白模板与示例
+│  └─ engine/cpu/                    随附的 llama.cpp CPU 推理引擎
+└─ 安装包/
+   ├─ SpinningMist-Setup-0.6.6.exe   最新安装包（Windows ARM64，约 140.4 MiB）
+   └─ SHA256SUMS.txt                 安装包校验值
 ```
 
-不包含：`models/`（约 494 MB 本地 GGUF 权重）、`dist/`（Electron 便携构建产物）、`build/`、`__pycache__`、运行日志与安装版作品数据。模型可在应用内下载，或使用外部模型路径；只想直接使用请安装 `安装包/SpinningMist-Setup-0.6.5.exe`。
+不包含在源码快照里的内容：`models/` 中的大型 GGUF、开发时的 `build/`、`dist/`、运行日志、缓存、API Key、安装版用户项目数据。
 
 ## 安装包
 
-- 文件：`安装包/SpinningMist-Setup-0.6.5.exe`（132.4 MB，Windows ARM64）
-- SHA256：`9eec4229c3e05e59adb5787bf87d745c7b8c5bfc5ca7c7ce47803febbfdd9c28`（见 `安装包/SHA256SUMS.txt`）
-- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.6.5.exe' -Algorithm SHA256`
-- 安装：双击 exe；SmartScreen 提示时选择“更多信息 → 仍要运行”。安装到 `%LOCALAPPDATA%\Programs\llama-ccp`，创建桌面/开始菜单快捷方式。
-- 升级/卸载保留 `backend\projects` 作品数据；应用名/发布者/快捷方式/图标统一为 Spinning Mist（单颗切面五角星）。
+- 文件：`安装包/SpinningMist-Setup-0.6.6.exe`
+- 平台：**Windows ARM64**（普通 Intel/AMD 的 x64 Windows 需要另行构建 x64 版）
+- 大小：147,223,429 字节
+- SHA-256：`82ef7a7e07fcaaf25e8e9903dd62d27cf41e8c9635e46f278534503cdaab92f4`
+- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.6.6.exe' -Algorithm SHA256`
+- 安装：双击后按提示完成；当前安装程序未做商业代码签名，Windows SmartScreen 可能提示，选择“更多信息 → 仍要运行”。
+- 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`；升级/卸载不会删除 `backend\projects` 中的作品数据。
+- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.6.6>
+
+安装包不含大型 GGUF、私人项目或 API Key。它已带本地推理引擎，新电脑可以：
+
+1. 打开项目后进入「模型中心 → 模型下载」，下载一个生成模型（首个预设 Qwen2.5 0.5B 约 469 MB，适合试跑）；需要本地长期记忆再下载嵌入模型。
+2. 点模型旁边的「设为生成模型 / 设为向量模型」，引擎路径和模型路径会自动配置好。
+3. 或者在「模型中心 → 云端 API 接口」添加自己的 DeepSeek / OpenAI 兼容接口并填写 Key，再通过「模型分工」把环节改派给云端。只走云端时不需要本地 GGUF。
+
+首次打开项目库可以是空的，直接「新建项目」选择空白模板即可。模型扫描会识别配置目录、项目 `models/`、应用 `models/` 与 `LLAMA_CCP_MODEL_DIRS` 中的 GGUF。
 
 ## 从源代码运行
 
-环境：Python 3.13（Windows ARM64）；Web 工作台主要使用标准库。
+环境：Python 3.13（Windows ARM64）；Web 工作台主要依赖标准库，无需安装第三方 Python 包即可运行测试与多数页面功能。
 
 ```powershell
 cd 源代码
-python -X utf8 novel.py ui --port 8781 --no-open --project projects\spinning_mist_01
-
+python -X utf8 novel.py ui --port 8781 --no-open
 ```
 
-- `python -X utf8 novel.py --help` 查看 CLI 子命令。
-- 源码目录自带 `projects/` 两个作品快照（01 2 章、02 1 章）；直接启动即可浏览。
-- 模型：在「模型中心」配置本地模型路径/下载模型，或填写云端 API；`.env` 非必需。
-
-## 测试
+浏览器打开 `http://127.0.0.1:8781/ide`。没有项目时在项目库点「新建项目」。也可以在后面加 `--project projects\<作品目录>` 直接打开指定作品。
 
 ```powershell
-cd 源代码
+python -X utf8 novel.py --help
 python -X utf8 -m unittest discover -s tests
 ```
 
-当前 **104 项**全部通过；重点覆盖控制台（设置/生成/缩写/具名角色与关系）、角色演员模型、人名缩写表迁移与同步、外部文本导入、嵌入模型下载与记忆重建、并发编辑/排队、地形与关系矩阵等。
+当前测试 **123 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
 
-## 构建桌面版 / 安装包（可选）
+## 关于本地模型与云端 API
 
-桌面壳需要本机已有 **ARM64 Electron 运行时**；安装器需要 **Inno Setup 6**；后端单文件打包需要 **PyInstaller**。
-
-1. 桌面壳（生成 `dist\llama-ccp-win32-arm64`）：
-
-   ```powershell
-   node desktop\build.mjs
-   ```
-
-   默认从本机已安装的 Electron 运行时复制；也可用环境变量 `ELECTRON_DIST` 指向包含 `electron.exe` 的 ARM64 `dist` 目录。图标需要时：`python -X utf8 desktop\make_icon.py`。生成后可用 `start-desktop.cmd` / `启动 Spinning Mist.bat` 启动，或运行 `desktop\create_shortcut.ps1`。
-
-2. 打包后端单文件：
-
-   ```powershell
-   python -m PyInstaller --noconfirm --clean --onefile --name llama-ccp-backend `
-     --add-data "llama_ccp\web;llama_ccp\web" --add-data "templates;templates" --add-data "examples;examples" `
-     --collect-submodules llama_ccp novel.py
-   ```
-
-3. 按 `installer\llama-ccp.iss` 的清单准备 staging 目录（Electron 运行时、桌面 app 文件、后端 exe、源码/工具/模板/示例/起始项目与图标），用 Inno Setup 的 `ISCC.exe` 编译生成 `SpinningMist-Setup-0.6.5.exe`。
-
-## 数据与说明
-
-- `源代码/projects/` 是工作区作品快照（01、02），已去掉运行日志与临时 trace。安装版另有用户数据（含空白草稿 `spinning_mist_03 · 站`），升级保留。
-- 使用本地大模型时，请确认 `settings.json` 里的模型路径与 `llama-server.exe` 路径在本机存在；首次生成按需加载，关闭应用会释放由本应用启动的本地模型。
-- 使用云端接口时，API Key 仅保存在本机项目 `settings.json` 的 provider 配置中（不在界面回显）；建议不要提交含真实 Key 的 `settings.json`。
-- 界面截图存档位于 `源代码/logs/`；更多开发与构建说明见 `源代码/README.md` 与 `源代码/docs/`。
+- 随附引擎位于 `源代码/engine/cpu/`（安装版为 `backend/engine/cpu/`）；默认新项目设置用 `../../engine/cpu/llama-server.exe` 相对路径。
+- 新项目空白模板默认模型指向 `../../models/qwen2.5-0.5b-instruct-q4_k_m.gguf` 与 `../../models/bge-small-zh-v1.5-q8_0.gguf`，与下载中心的预设文件名一致。还没下载时启动本地模型会提示去下载，不会崩溃。
+- 旧项目仍保留自己的模型配置。若配置的引擎路径在另一台电脑不存在，会自动使用应用随附引擎；通过扫描设为当前模型时也会把路径修复为实际随附引擎。
+- 模型文件、Key 和个人作品数据都只应保存在本机，不要提交到仓库。`examples/` 是测试/演示示例，不代表当前用户作品。
 
 ## GitHub
 
 - 仓库：<https://github.com/qian491/spinningmist>
-- 发布页：<https://github.com/qian491/spinningmist/releases/tag/v0.6.5>
-- 最新安装包：<https://github.com/qian491/spinningmist/releases/download/v0.6.5/SpinningMist-Setup-0.6.5.exe>
-
-
+- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.6.6>

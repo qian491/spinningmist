@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .config import ConfigError, load_project, load_settings
+from .config import ConfigError, ensure_character_cards, load_project, load_settings
 from .engine import EngineError, NovelEngine, RUNTIME_FILES, reset_project
 from .llm import LLMError, probe_server
 from .server import ManagedServer, ensure_embedding_server, ensure_server
@@ -116,14 +116,15 @@ def cmd_new(args: argparse.Namespace) -> int:
     dest.mkdir(parents=True, exist_ok=True)
     ignore = shutil.ignore_patterns(*RUNTIME_FILES, "archive", "__pycache__", "*.pyc")
     shutil.copytree(source, dest, dirs_exist_ok=True, ignore=ignore)
+    ensure_character_cards(dest)
     dest = dest.resolve()
     print(f"已创建小说项目：{dest}")
     print(f"模板来源：{source}")
     print()
     if source == DEFAULT_TEMPLATE:
-        print("下一步：用编辑器打开 world.json 和 characters.json，把我写的占位内容替换成你的世界观与人设。")
+        print("下一步：用编辑器打开 world.json 和 characters/<角色名>/character.json，把我写的占位内容替换成你的世界观与人设。")
     else:
-        print("下一步：可以直接试跑，也可以先打开 world.json 和 characters.json 改成自己的故事。")
+        print("下一步：可以直接试跑，也可以先打开 world.json 和 characters/<角色名>/character.json 改成自己的故事。")
     print(f'  python novel.py check --project "{dest}"')
     print(f'  python novel.py describe --project "{dest}"')
     print(f'  python novel.py run --project "{dest}"')

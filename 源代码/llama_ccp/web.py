@@ -23,7 +23,21 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from .config import ConfigError, RELATION_DIMENSIONS, load_project, load_relations, load_settings, read_json
+from .config import (
+    CHARACTERS_DIR_NAME,
+    ConfigError,
+    RELATION_DIMENSIONS,
+    character_cards_signature,
+    ensure_character_cards,
+    has_character_cards,
+    list_character_card_paths,
+    load_character_card_payloads,
+    load_project,
+    load_relations,
+    load_settings,
+    read_json,
+    write_character_cards,
+)
 from .engine import EngineError, NovelEngine, RUNTIME_FILES, count_chars, reset_project
 from .llm import LLMError, probe_server
 from .model_hub import (
@@ -35,7 +49,7 @@ from .model_hub import (
     sanitize_provider,
 )
 from .relation_matrix import matrix_template, parse_relation_matrix
-from .server import ManagedServer, ensure_embedding_server, ensure_server
+from .server import ManagedServer, ensure_embedding_server, ensure_server, resolve_engine_path
 from .terrain import ensure_terrain, load_terrain, save_terrain, terrain_paths, terrain_summary
 from .terrain_inspect import inspect_terrain, load_inspection, render_terrain_png
 from .terrain_realign import apply_realignment, realignment_context
@@ -44,6 +58,7 @@ from . import concurrent as concurrent_mod
 from . import model_scan
 from . import text_import
 from . import console as console_mod
+from .staging import appearance_markdown, project_appearance_orders
 
 STATIC_DIR = Path(__file__).resolve().parent / "web"
 EDITABLE_FILES = ("world.json", "characters.json", "relations.json", "settings.json")
@@ -248,6 +263,7 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.embedding_factory = embedding_factory
         self.registry: dict[str, Path] = {}
         self.engines: dict[str, NovelEngine] = {}
+        self._character_card_signatures: dict[str, tuple[tuple[str, int, int], ...]] = {}
         self.engine_lock = threading.Lock()
         self.project_locks: dict[str, threading.Lock] = {}
         self.active_jobs: dict[str, GenerationJob] = {}
@@ -294,7 +310,9 @@ class WorkbenchServer(ThreadingHTTPServer):
             for child in sorted(projects_root.iterdir(), key=lambda item: item.name.lower()):
                 if child.name.startswith((".", "_")) or not child.is_dir():
                     continue
-                if (child / "world.json").is_file() and (child / "characters.json").is_file():
+                if (child / "world.json").is_file() and (
+                    (child / "characters.json").is_file() or has_character_cards(child)
+                ):
                     resolved = child.resolve()
                     if resolved not in paths:
                         paths.append(resolved)
@@ -309,6 +327,15 @@ class WorkbenchServer(ThreadingHTTPServer):
             registry[pid] = path
         old_ids = set(self.registry)
         self.registry = registry
+        # v0.6.6: every active project gets one native character.json per role.
+        # Existing aggregate-only projects are migrated here; projects already
+        # using single cards keep their canonical files and repair the mirror.
+        for pid in registry:
+            try:
+                ensure_character_cards(registry[pid])
+            except Exception:
+                # Broken projects stay registered so the API can report details.
+                pass
         for pid in registry:
             self.project_locks.setdefault(pid, threading.Lock())
             self.state_locks.setdefault(pid, threading.RLock())
@@ -320,6 +347,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 self.project_locks.pop(pid, None)
             with self.engine_lock:
                 self.engines.pop(pid, None)
+                self._character_card_signatures.pop(pid, None)
 
     # ---- per-project 人名缩写表 (v0.6.4) ------------------------------------
     def _abbreviation_rule_defaults(self) -> dict[str, Any]:
@@ -447,7 +475,7 @@ class WorkbenchServer(ThreadingHTTPServer):
     def _new_project_summary_from_path(self, path: Path) -> dict[str, Any]:
         world = read_json(path / "world.json")
         state = read_json(path / "state.json") if (path / "state.json").exists() else {}
-        characters = read_json(path / "characters.json")
+        characters = load_character_card_payloads(path)
         rounds = state.get("rounds", []) if isinstance(state, dict) else []
         rounds = rounds if isinstance(rounds, list) else []
         memory_path = path / "memory_vectors.json"
@@ -603,13 +631,22 @@ class WorkbenchServer(ThreadingHTTPServer):
 
     def engine(self, pid: str) -> NovelEngine:
         with self.engine_lock:
-            if pid not in self.engines:
+            signature = character_cards_signature(self.registry[pid])
+            if pid not in self.engines or self._character_card_signatures.get(pid) != signature:
+                # A per-role card was edited on disk: repair the aggregate mirror
+                # before building the new engine so every reader sees the same set.
+                try:
+                    ensure_character_cards(self.registry[pid])
+                except Exception:
+                    pass
                 self.engines[pid] = self._build_engine(pid)
+                self._character_card_signatures[pid] = signature
             return self.engines[pid]
 
     def invalidate_engine(self, pid: str) -> None:
         with self.engine_lock:
             self.engines.pop(pid, None)
+            self._character_card_signatures.pop(pid, None)
 
     def _reload_live_engine(self, pid: str) -> NovelEngine:
         """Reload state/config in-place after a merge so existing clients and call history stay warm."""
@@ -628,6 +665,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             existing.memory = MemoryStore(existing.project_dir) if existing.settings["features"].get("memory") else None
             existing._provider_clients = {}
             existing.last_step_action = None
+            self._character_card_signatures[pid] = character_cards_signature(existing.project_dir)
             return existing
         except Exception:
             self.invalidate_engine(pid)
@@ -714,6 +752,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                     raise ConfigError("随机种子必须是整数") from exc
                 world.setdefault("rng", {})["seed"] = seed
             _atomic_write_text(world_path, json.dumps(world, ensure_ascii=False, indent=2) + "\n")
+            ensure_character_cards(dest)
             load_project(dest)
             load_settings(dest)
             shorthand_mod.ensure_shorthand(dest)
@@ -744,9 +783,11 @@ class WorkbenchServer(ThreadingHTTPServer):
         source = self.registry[source_id]
         try:
             dest.mkdir(parents=True, exist_ok=False)
-            for filename in ("world.json", "characters.json", "relations.json", "settings.json"):
+            for filename in ("world.json", "relations.json", "settings.json"):
                 if (source / filename).is_file():
                     shutil.copy2(source / filename, dest / filename)
+            # Clone the canonical per-role cards, not a possibly stale aggregate mirror.
+            write_character_cards(dest, load_character_card_payloads(source))
             world_path = dest / "world.json"
             world = read_json(world_path)
             world["title"] = title
@@ -754,6 +795,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             if premise:
                 world["premise"] = premise
             _atomic_write_text(world_path, json.dumps(world, ensure_ascii=False, indent=2) + "\n")
+            ensure_character_cards(dest)
             load_project(dest)
             load_settings(dest)
             shorthand_mod.ensure_shorthand(dest)
@@ -842,6 +884,85 @@ class WorkbenchServer(ThreadingHTTPServer):
             self._save_meta()
         self.refresh_registry()
         return {"ok": True, "id": restored_id, "summary": self.project_summary(restored_id), "library": self.library_payload()}
+
+    def delete_project(self, pid: str, confirm: Any) -> dict[str, Any]:
+        """Permanently remove one active project from projects/ (not recoverable)."""
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        path = self.registry[pid].resolve()
+        projects_root = (self.root / "projects").resolve()
+        try:
+            path.relative_to(projects_root)
+        except ValueError as exc:
+            raise ConfigError("项目路径不合法，拒绝删除") from exc
+        if path.parent != projects_root or path.name != pid or pid.startswith(("_", ".")):
+            raise ConfigError("项目路径不合法，拒绝删除")
+        engine = self.engine(pid)
+        title = engine.project.title
+        if str(confirm or "").strip() != title:
+            raise ConfigError(f"确认文本不匹配。请完整输入项目标题「{title}」后再删除。")
+        lock = self.project_locks.get(pid)
+        with self.scheduler_lock:
+            if (
+                self.active_jobs.get(pid)
+                or bool(self.job_queues.get(pid))
+                or bool(self.deferred_actions.get(pid))
+                or lock is None
+                or lock.locked()
+            ):
+                raise EngineError("该项目正在生成或还有待处理的归档任务，等空闲后才能永久删除。")
+            if not lock.acquire(blocking=False):
+                raise EngineError("该项目正在生成，等空闲后才能永久删除。")
+        try:
+            # Re-check under the project lock in case a queued job was already handed the lock.
+            if self.active_jobs.get(pid) or self.job_queues.get(pid) or self.deferred_actions.get(pid):
+                raise EngineError("该项目刚开始了新的生成或归档任务，等空闲后再删除。")
+            shutil.rmtree(path)
+        except OSError as exc:
+            raise EngineError(f"删除项目文件夹失败：{exc}") from exc
+        finally:
+            try:
+                lock.release()
+            except RuntimeError:
+                pass
+        meta = self._meta.setdefault("projects", {})
+        meta.pop(pid, None)
+        self._save_meta()
+        engine_lock = self.engine_lock
+        with engine_lock:
+            self.engines.pop(pid, None)
+            self._character_card_signatures.pop(pid, None)
+        for job in list(self.jobs.values()):
+            if getattr(job, "project_id", None) == pid and getattr(job, "done", False):
+                self.jobs.pop(getattr(job, "id", ""), None)
+        shutil.rmtree(self.sandbox_root / pid, ignore_errors=True)
+        self.refresh_registry()
+        return {"ok": True, "deleted": pid, "title": title, "permanent": True, "library": self.library_payload()}
+
+    def delete_archive(self, archive_id: str, confirm: Any) -> dict[str, Any]:
+        """Permanently remove one archived project folder from projects/_archive/."""
+        safe_id = str(archive_id or "")
+        if not safe_id or any(token in safe_id for token in ("/", "\\", "..")) or safe_id.startswith("."):
+            raise ConfigError("归档项目标识不合法")
+        source = (self.archive_root / safe_id).resolve()
+        if source.parent != self.archive_root.resolve() or not source.is_dir() or not (source / "world.json").is_file():
+            raise ConfigError("归档项目不存在或已损坏")
+        try:
+            world = read_json(source / "world.json")
+            title = str(world.get("title") or safe_id) if isinstance(world, dict) else safe_id
+        except Exception as exc:
+            raise ConfigError(f"无法读取归档项目标题：{exc}") from exc
+        if str(confirm or "").strip() != title:
+            raise ConfigError(f"确认文本不匹配。请完整输入项目标题「{title}」后再删除。")
+        try:
+            shutil.rmtree(source)
+        except OSError as exc:
+            raise EngineError(f"删除归档文件夹失败：{exc}") from exc
+        meta = self._meta.setdefault("projects", {})
+        meta.pop(safe_id, None)
+        self._save_meta()
+        self.refresh_registry()
+        return {"ok": True, "deleted": safe_id, "title": title, "permanent": True, "library": self.library_payload()}
 
     def update_project_meta(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
         if pid not in self.registry:
@@ -1101,6 +1222,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         filename, tokens = console_mod.parse_target(text)
         if filename == "settings.json":
             data = load_settings(self.registry[pid])
+        elif filename == "characters.json":
+            data = load_character_card_payloads(self.registry[pid])
         else:
             data = read_json(self.registry[pid] / filename)
         internal_tokens, display_tokens = self._console_normalize_tokens(filename, tokens, ctx)
@@ -1203,7 +1326,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise ConfigError("项目不存在")
         ctx = self._console_name_context(pid)
         world = read_json(self.registry[pid] / "world.json")
-        characters = read_json(self.registry[pid] / "characters.json") if (self.registry[pid] / "characters.json").is_file() else []
+        characters = load_character_card_payloads(self.registry[pid])
         relations = read_json(self.registry[pid] / "relations.json") if (self.registry[pid] / "relations.json").is_file() else {}
         settings = load_settings(self.registry[pid])
         paths: list[str] = []
@@ -1388,7 +1511,12 @@ class WorkbenchServer(ThreadingHTTPServer):
                 path = self.registry[pid] / filename
                 if not path.is_file():
                     raise console_mod.ConsoleError(f"设定文件不存在：{filename}")
-                data = load_settings(self.registry[pid]) if filename == "settings.json" else read_json(path)
+                if filename == "settings.json":
+                    data = load_settings(self.registry[pid])
+                elif filename == "characters.json":
+                    data = load_character_card_payloads(self.registry[pid])
+                else:
+                    data = read_json(path)
                 internal_tokens, display_tokens = self._console_normalize_tokens(filename, tokens, ctx)
                 if not internal_tokens:
                     rendered = json.dumps(data, ensure_ascii=False, indent=2)
@@ -1458,7 +1586,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 path = self.registry[pid] / filename
                 if not path.is_file():
                     raise console_mod.ConsoleError(f"设定文件不存在：{filename}")
-                raw = read_json(path)
+                raw = load_character_card_payloads(self.registry[pid]) if filename == "characters.json" else read_json(path)
                 old_value: Any = None
                 if filename == "settings.json":
                     merged = load_settings(self.registry[pid])
@@ -1744,6 +1872,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         settings = engine.settings
         memory_stats = engine.memory.stats() if engine.memory is not None else {"chunks": 0, "chapters": []}
         rounds = state["rounds"]
+        role_by_name = {character.name: character.role for character in engine.characters}
+        appearance_orders = project_appearance_orders(rounds, role_by_name)
         chapter_target_chars = int(engine.generation.get("chapter_target_chars") or 0)
         latest_chapter = engine.chapter_progress() if rounds else None
         return {
@@ -1754,6 +1884,8 @@ class WorkbenchServer(ThreadingHTTPServer):
             "characters": characters,
             "seed": state["seed"],
             "rounds": rounds,
+            "appearance_orders": appearance_orders,
+            "appearance_order_md": appearance_markdown(appearance_orders),
             "novel_md": engine.render_novel("md") if rounds else "",
             "descriptions": state.get("descriptions") or {},
             "relations": state.get("relations") or [],
@@ -1834,7 +1966,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise ConfigError("只能编辑：" + "、".join(EDITABLE_FILES))
         project = self.registry[pid]
         try:
-            json.loads(content)
+            parsed_content = json.loads(content)
         except json.JSONDecodeError as exc:
             raise ConfigError(f"JSON 格式错误（第 {exc.lineno} 行第 {exc.colno} 列）：{exc.msg}") from exc
         # Validate the prospective files in a throwaway directory before touching the real project.
@@ -1846,10 +1978,16 @@ class WorkbenchServer(ThreadingHTTPServer):
                     (temp_project / filename).write_text(content, encoding="utf-8")
                 elif source.exists():
                     shutil.copy2(source, temp_project / filename)
+            if name != "characters.json" and (project / CHARACTERS_DIR_NAME).is_dir():
+                shutil.copytree(project / CHARACTERS_DIR_NAME, temp_project / CHARACTERS_DIR_NAME)
             _, characters = load_project(temp_project)
             load_settings(temp_project)
             relations = load_relations(temp_project, characters)
-        _atomic_write_text(project / name, content)
+        if name == "characters.json":
+            # The per-role cards are canonical; characters.json stays a generated mirror.
+            write_character_cards(project, parsed_content)
+        else:
+            _atomic_write_text(project / name, content)
         # If relations were edited, apply them to saved state so the graph changes immediately.
         if name == "relations.json":
             state_path = project / "state.json"
@@ -2210,12 +2348,12 @@ class WorkbenchServer(ThreadingHTTPServer):
         if actor_model and actor_model not in allowed:
             raise ConfigError(f"未知演员模型路由「{actor_model}」；可用：{'、'.join(sorted(allowed))}")
         chars_path = self.registry[pid] / "characters.json"
-        raw_chars = read_json(chars_path)
+        raw_chars = load_character_card_payloads(self.registry[pid])
         if not isinstance(raw_chars, list):
             raise ConfigError("characters.json 应该是角色卡列表")
         if any(isinstance(item, dict) and str(item.get("name") or "").strip() == name for item in raw_chars):
             raise ConfigError(f"角色名已存在：{name}")
-        old_text = chars_path.read_text(encoding="utf-8")
+        old_text = json.dumps(raw_chars, ensure_ascii=False, indent=2) + "\n"
         rel_path = self.registry[pid] / "relations.json"
         old_rel_text = rel_path.read_text(encoding="utf-8") if rel_path.is_file() else None
         raw_rel = read_json(rel_path) if rel_path.is_file() else {"pairs": []}
@@ -2511,6 +2649,9 @@ class WorkbenchServer(ThreadingHTTPServer):
             llm_cfg["model"] = model["alias"]
             llm_cfg["mode"] = "chat"
             llm_cfg["auto_start"] = True
+            engine = resolve_engine_path(str(llm_cfg.get("engine_path") or ""), project)
+            if engine.is_file():
+                llm_cfg["engine_path"] = str(engine)
             llm_cfg["base_url"] = llm_cfg.get("base_url") or "http://127.0.0.1:18090/v1"
             server_cfg = dict(llm_cfg.get("server") or {})
             ctx = model.get("context_length") or server_cfg.get("ctx_size") or 4096
@@ -2526,6 +2667,9 @@ class WorkbenchServer(ThreadingHTTPServer):
             emb_cfg["model"] = model["alias"]
             emb_cfg["enabled"] = True
             emb_cfg["auto_start"] = True
+            engine = resolve_engine_path(str(emb_cfg.get("engine_path") or ""), project)
+            if engine.is_file():
+                emb_cfg["engine_path"] = str(engine)
             emb_cfg["base_url"] = emb_cfg.get("base_url") or "http://127.0.0.1:18092/v1"
             emb_ctx = model.get("context_length") or emb_cfg.get("ctx_size") or 8192
             try:
@@ -3251,8 +3395,8 @@ class WorkbenchServer(ThreadingHTTPServer):
             live_state = read_json(live_dir / "state.json") if (live_dir / "state.json").exists() else {}
             sand_state = read_json(sandbox / "state.json") if (sandbox / "state.json").exists() else {}
             try:
-                chars = read_json(live_dir / "characters.json")
-                live_names = [c.get("name") for c in chars.get("characters", []) if isinstance(c, dict) and c.get("name")]
+                cards = load_character_card_payloads(live_dir)
+                live_names = [c.get("name") for c in cards if isinstance(c, dict) and c.get("name")]
             except Exception:
                 live_names = None
             merged_state, state_report = concurrent_mod.merge_state(job.base_state, live_state, sand_state, live_names)
@@ -3633,6 +3777,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return self._send_json(200, self.server.clone_project(payload))
             if path == "/api/library/restore":
                 return self._send_json(200, self.server.restore_archive(str(payload.get("archive_id") or "")))
+            if path == "/api/library/delete_archived":
+                return self._send_json(200, self.server.delete_archive(str(payload.get("archive_id") or ""), payload.get("confirm") or ""))
             if path == "/api/models/downloads/start":
                 try:
                     result = self.server.download_manager.start(str(payload.get("preset_id") or ""))
@@ -3702,6 +3848,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, {"ok": True, "stats": result})
                 if rest == ["archive"]:
                     return self._send_json(200, self.server.archive_project(pid))
+                if rest == ["delete"]:
+                    return self._send_json(200, self.server.delete_project(pid, payload.get("confirm")))
                 if rest == ["rename"]:
                     return self._send_json(200, self.server.rename_project(pid, payload))
                 if rest == ["models", "test"]:
@@ -3805,9 +3953,10 @@ def run_ui_server(args) -> int:
     else:
         base = root / "projects"
         candidates = sorted([p for p in base.iterdir() if p.is_dir() and (p / "world.json").is_file()]) if base.is_dir() else []
-        if not candidates:
-            raise ConfigError("projects 下没有可用项目，请先用 novel.py new 创建")
-        project_path = candidates[0]
+        # A brand-new install (or a user who permanently deleted the last project)
+        # still needs a working workbench: the UI can create the first project from
+        # templates/blank. Individual project APIs continue to reject missing ids.
+        project_path = candidates[0] if candidates else None
     # v0.4.7: the desktop/browser workbench is lazy by default.  Launching the app only starts
     # the UI/backend; local llama.cpp servers load on demand (first generation/inspection or the
     # “启动本地模型” button).  Pass --auto-start to restore the old eager startup.
@@ -3818,12 +3967,12 @@ def run_ui_server(args) -> int:
             args.host,
             args.port,
             root=root,
-            default_project=str(project_path),
+            default_project=str(project_path) if project_path is not None else None,
             base_url=args.base_url,
         )
         server.managed_servers = servers
         server._runtime_progress = _ui_progress
-        if eager_models:
+        if eager_models and project_path is not None:
             server.ensure_local_models(project_path.name if project_path.name in server.registry else None, "all", progress=_ui_progress)
         else:
             server._runtime_emit("Spinning Mist 已就绪；本地模型按需启动（启动时不加载 llama.cpp）")

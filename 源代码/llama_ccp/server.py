@@ -1,7 +1,7 @@
-"""Auto-start a local llama-server for one CLI session, based on a small local AI service launcher.
+"""Auto-start a local llama-server for one CLI session, modelled on Alice桌宠's ai-service.
 
-Practical notes:
-- The CPU backend is the default and reliable choice for local llama.cpp on ARM64.
+Lessons borrowed from Alice桌宠:
+- On this Snapdragon/Adreno machine the CPU backend is reliable; Vulkan is not the default.
 - Keep the child's stdin pipe open: llama-server exits if stdin closes.
 - Start with --parallel 1, --no-webui and --no-warmup, then wait for /health.
 - Reuse an already healthy service instead of launching a second one.
@@ -15,6 +15,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -88,6 +89,38 @@ def _resolve_path(value: str, project_dir: Path) -> Path:
     return path.resolve()
 
 
+def bundled_engine_path() -> Path | None:
+    """Locate the llama.cpp engine shipped alongside the backend.
+
+    In a packaged install this is ``<install>/backend/engine/cpu``; while
+    running from source it is ``<workspace>/engine/cpu``. Keeping the engine
+    independent from any developer-machine path lets a fresh install run
+    downloaded GGUF models.
+    """
+    if getattr(sys, "frozen", False):
+        root = Path(sys.executable).resolve().parent
+    else:
+        root = Path(__file__).resolve().parent.parent
+    binary = "llama-server.exe" if os.name == "nt" else "llama-server"
+    for candidate in (root / "engine" / "cpu" / binary, root / "engine" / binary):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def resolve_engine_path(value: str, project_dir: Path) -> Path:
+    """Resolve the configured engine, falling back to the bundled llama.cpp.
+
+    Old or copied projects may contain an absolute path from another computer.
+    A missing configured path is replaced at runtime by the engine bundled with
+    this install instead of sending the user to edit JSON.
+    """
+    configured = _resolve_path(value, project_dir)
+    if configured.is_file():
+        return configured
+    return bundled_engine_path() or configured
+
+
 def _port_in_use(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=0.6):
@@ -123,16 +156,17 @@ def ensure_server(
         return None
 
     root = Path(project_dir).resolve()
-    engine = _resolve_path(str(cfg["engine_path"]), root)
+    engine = resolve_engine_path(str(cfg["engine_path"]), root)
     model = _resolve_path(str(cfg["model_path"]), root)
     if not engine.is_file():
         raise LLMError(
-            f"找不到本机 llama.cpp 引擎：{engine}。请在 settings.json 修改 llm.engine_path，"
-            "或把 llm.auto_start 设为 false 并连接已运行的 OpenAI 兼容服务。"
+            f"没有找到可用的 llama.cpp 推理引擎（配置路径：{engine}，应用内置引擎也缺失）。"
+            "请重新安装完整的 Spinning Mist，或在模型中心改用云端 API 接入。"
         )
     if not model.is_file():
         raise LLMError(
-            f"找不到 GGUF 模型文件：{model}。请在 settings.json 修改 llm.model_path，或关闭 llm.auto_start 后手动启动服务。"
+            f"还没有本地 GGUF 生成模型（{model}）。请打开“模型中心 → 模型下载”下载一个生成模型，"
+            "或在“云端 API 接口”接入可用 API；也可以把已有 .gguf 放入 models 目录后重新扫描。"
         )
     connect_host = "127.0.0.1" if host == "localhost" else host
     if _port_in_use(connect_host, port):
@@ -220,12 +254,12 @@ def ensure_embedding_server(
         emit(f"已检测到运行中的向量服务：{base_url}")
         return None
     root = Path(project_dir).resolve()
-    engine = _resolve_path(str(cfg["engine_path"]), root)
+    engine = resolve_engine_path(str(cfg["engine_path"]), root)
     model = _resolve_path(str(cfg["model_path"]), root)
     if not engine.is_file():
-        raise LLMError(f"找不到向量引擎：{engine}。请检查 settings.json 的 embedding.engine_path，或关闭 embedding.enabled。")
+        raise LLMError(f"没有找到可用的 llama.cpp 向量引擎（配置路径：{engine}，应用内置引擎也缺失）。请重新安装完整版本，或在模型中心关闭本地向量模型。")
     if not model.is_file():
-        raise LLMError(f"找不到向量/嵌入模型：{model}。请检查 settings.json 的 embedding.model_path。")
+        raise LLMError(f"还没有本地 GGUF 向量模型（{model}）。请在“模型中心 → 模型下载”下载嵌入模型，或关闭本地向量模型；正文仍可生成。")
     connect_host = "127.0.0.1" if host == "localhost" else host
     if _port_in_use(connect_host, port):
         raise LLMError(

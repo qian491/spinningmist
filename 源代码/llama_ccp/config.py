@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
+import shutil
+import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,16 +47,21 @@ DEFAULT_STYLE: dict[str, Any] = {
 
 SHORTHAND_NAME_ABBREVIATION_RULE = "姓名拼音首字母；首字母冲突顺延到下一个未用字母；26 个单字母用完后用 AA、AB、AC…；已有角色代号保持稳定"
 SHORTHAND_NAME_ABBREVIATION_SOURCE = "shorthand.json"
+CHARACTERS_DIR_NAME = "characters"
+CHARACTER_CARD_FILENAME = "character.json"
+CHARACTER_CARD_INDEX_FILENAME = "index.json"
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "llm": {
-        # Tuned for the local llama.cpp + Llama 3.1 8B found on this machine.
+        # Portable engine default: bundled llama.cpp owns the engine path.
+        # Model/context defaults below stay compatible with older projects that
+        # rely on DEFAULT_SETTINGS for fields missing from their settings.json.
         # Any OpenAI-compatible server also works: point base_url there and set auto_start=false.
         "base_url": "http://127.0.0.1:18090/v1",
         "model": "llama31-8b",
         "mode": "chat",
         "auto_start": True,
-        "engine_path": r"D:\DeepSeek\engine\cpu\llama-server.exe",
+        "engine_path": r"../../engine/cpu/llama-server.exe",
         "model_path": r"D:\DeepSeek\models\Llama-3.1-8B-Instruct-Q4_K_M.gguf",
         "server": {
             "threads": 8,
@@ -96,7 +105,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "enabled": True,
         "base_url": "http://127.0.0.1:18092/v1",
         "model": "bge-m3",
-        "engine_path": r"D:\DeepSeek\engine\cpu\llama-server.exe",
+        "engine_path": r"../../engine/cpu/llama-server.exe",
         "model_path": r"D:\DeepSeek\models\bge-m3-Q8_0.gguf",
         "auto_start": True,
         "api_key": "",
@@ -216,10 +225,208 @@ class Character:
     spotlight: float = 1.0
 
 
+def _safe_character_dirname(name: str, used: set[str]) -> str:
+    """Return a Windows-safe directory name that still looks like the role name."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name)).strip().rstrip(". ")
+    if not cleaned:
+        cleaned = "character"
+    if cleaned.upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
+        cleaned = "_" + cleaned
+    candidate = cleaned
+    suffix = 2
+    while candidate.lower() in used:
+        candidate = f"{cleaned}-{suffix}"
+        suffix += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def list_character_card_paths(project_dir: Path) -> list[Path]:
+    """Return one ``characters/<角色名>/character.json`` path per active role.
+
+    The optional characters/index.json only fixes ordering. Unlisted folders that
+    contain a character.json are appended so manually added cards are not lost.
+    """
+    project_dir = Path(project_dir)
+    folder = project_dir / CHARACTERS_DIR_NAME
+    if not folder.is_dir():
+        return []
+    available: dict[str, Path] = {}
+    for child in folder.iterdir():
+        if child.is_dir():
+            card_path = child / CHARACTER_CARD_FILENAME
+            if card_path.is_file():
+                available[child.name] = card_path
+    if not available:
+        return []
+    ordered: list[Path] = []
+    seen: set[str] = set()
+    index_path = folder / CHARACTER_CARD_INDEX_FILENAME
+    if index_path.is_file():
+        index = read_json(index_path)
+        if not isinstance(index, dict):
+            raise ConfigError("characters/index.json 顶层应该是一个 JSON 对象")
+        entries = index.get("cards")
+        if isinstance(entries, list):
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                dirname = str(entry.get("dir") or entry.get("name") or "").strip()
+                card_path = available.get(dirname)
+                if card_path is None and index.get("version") == 2:
+                    raise ConfigError(f"角色单卡缺失：characters/{dirname}/{CHARACTER_CARD_FILENAME}")
+                if card_path is not None and dirname not in seen:
+                    ordered.append(card_path)
+                    seen.add(dirname)
+    for dirname in sorted(available, key=str.lower):
+        if dirname not in seen:
+            ordered.append(available[dirname])
+            seen.add(dirname)
+    return ordered
+
+
+def has_character_cards(project_dir: Path) -> bool:
+    return bool(list_character_card_paths(Path(project_dir)))
+
+
+def character_cards_signature(project_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    """Cheap change fingerprint for direct edits to the per-role character.json files."""
+    project_dir = Path(project_dir)
+    result = []
+    for path in list_character_card_paths(project_dir):
+        try:
+            stat = path.stat()
+            result.append((path.relative_to(project_dir).as_posix(), stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            continue
+    return tuple(result)
+
+
+def load_character_card_payloads(project_dir: Path) -> list[Any]:
+    """Read the per-role single cards, falling back to legacy characters.json."""
+    project_dir = Path(project_dir)
+    paths = list_character_card_paths(project_dir)
+    if paths:
+        return [read_json(path) for path in paths]
+    return read_json(project_dir / "characters.json")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        os.replace(temp_name, path)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def write_character_cards(project_dir: Path, raw_cast: list[Any]) -> None:
+    """Write one native Spinning Mist card per role and keep characters.json as a mirror.
+
+    Layout: characters/<safe role name>/character.json plus characters/index.json.
+    The aggregate characters.json is regenerated for compatibility with older
+    tools/editors, but generation reads the individual files.
+    """
+    project_dir = Path(project_dir)
+    if not isinstance(raw_cast, list) or not raw_cast:
+        raise ConfigError("角色卡列表应该是非空列表，每个元素是一张角色卡")
+    seen_names: set[str] = set()
+    used_dirs: set[str] = set()
+    index_cards: list[dict[str, Any]] = []
+    stage = Path(tempfile.mkdtemp(prefix=".characters-new-", dir=str(project_dir)))
+    folder = project_dir / CHARACTERS_DIR_NAME
+    backup: Path | None = None
+    installed = False
+    aggregate_path = project_dir / "characters.json"
+    old_aggregate = aggregate_path.read_text(encoding="utf-8") if aggregate_path.is_file() else None
+    try:
+        for order, item in enumerate(raw_cast, 1):
+            if not isinstance(item, dict):
+                raise ConfigError(f"角色卡列表第 {order} 项应该是 JSON 对象")
+            name = _text(item.get("name"))
+            if not name:
+                raise ConfigError(f"角色卡列表第 {order} 项需要 name 和 role")
+            if name in seen_names:
+                raise ConfigError(f"角色名重复：{name}")
+            seen_names.add(name)
+            dirname = _safe_character_dirname(name, used_dirs)
+            card_dir = stage / dirname
+            card_dir.mkdir(parents=True, exist_ok=False)
+            (card_dir / CHARACTER_CARD_FILENAME).write_text(
+                json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+            )
+            index_cards.append(
+                {"order": order, "name": name, "dir": dirname, "file": f"{dirname}/{CHARACTER_CARD_FILENAME}"}
+            )
+        (stage / CHARACTER_CARD_INDEX_FILENAME).write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "layout": "characters/<角色名>/character.json",
+                    "count": len(index_cards),
+                    "cards": index_cards,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        # Stage is complete; swap it into place and refresh the aggregate mirror.
+        if folder.exists():
+            backup = project_dir / f".characters-old-{uuid.uuid4().hex}"
+            folder.rename(backup)
+        stage.rename(folder)
+        installed = True
+        _atomic_write_text(aggregate_path, json.dumps(raw_cast, ensure_ascii=False, indent=2) + "\n")
+    except Exception:
+        if installed:
+            shutil.rmtree(folder, ignore_errors=True)
+        if backup is not None and backup.exists() and not folder.exists():
+            backup.rename(folder)
+        if old_aggregate is not None:
+            _atomic_write_text(aggregate_path, old_aggregate)
+        else:
+            try:
+                aggregate_path.unlink()
+            except OSError:
+                pass
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    else:
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def ensure_character_cards(project_dir: Path) -> list[Any]:
+    """Migrate a project to per-role cards, or repair its aggregate mirror."""
+    project_dir = Path(project_dir)
+    paths = list_character_card_paths(project_dir)
+    if paths:
+        raw_cast = [read_json(path) for path in paths]
+        aggregate_path = project_dir / "characters.json"
+        try:
+            aggregate = read_json(aggregate_path) if aggregate_path.is_file() else None
+        except Exception:
+            aggregate = None
+        if aggregate != raw_cast:
+            write_character_cards(project_dir, raw_cast)
+        return raw_cast
+    raw_cast = read_json(project_dir / "characters.json")
+    write_character_cards(project_dir, raw_cast)
+    return raw_cast
+
+
 def load_project(project_dir: Path) -> tuple[Project, list[Character]]:
-    """Load and validate world.json and characters.json."""
+    """Load and validate world.json and the per-role character cards."""
     world_path = project_dir / "world.json"
-    cast_path = project_dir / "characters.json"
     raw_world = read_json(world_path)
     if not isinstance(raw_world, dict):
         raise ConfigError("world.json 顶层应该是一个 JSON 对象")
@@ -303,7 +510,7 @@ def load_project(project_dir: Path) -> tuple[Project, list[Character]]:
         outcomes=outcomes,
     )
 
-    raw_cast = read_json(cast_path)
+    raw_cast = load_character_card_payloads(Path(project_dir))
     if not isinstance(raw_cast, list) or not raw_cast:
         raise ConfigError("characters.json 应该是非空列表，每个元素是一张角色卡")
     characters: list[Character] = []

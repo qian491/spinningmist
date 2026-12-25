@@ -1,4 +1,4 @@
-# 安装包（GitHub Release 资产单独上传；仓库不保存 132MB exe）
+# 安装包（GitHub Release 资产单独上传；仓库不保存 140MB exe）
 /安装包/*.exe
 
 # 运行与构建产物

@@ -2,8 +2,8 @@
 /**
  * Build a portable, native-architecture Windows desktop app without network access.
  *
- * It copies the local Electron runtime (from ELECTRON_DIST or node_modules/electron/dist),
- * and installs the desktop app
+ * It copies the local Electron runtime (default: reused from the already-installed
+ * Alice桌宠 node_modules; override with ELECTRON_DIST), and installs the desktop app
  * (main/preload/splash/assets) under resources/app. The executable keeps its
  * upstream electron.exe filename so Windows SmartScreen does not treat a renamed,
  * unsigned copy as a brand-new unknown binary; the shortcut (启动创作台.lnk) gives it
@@ -22,6 +22,7 @@ const outDir = path.join(workspace, "dist", "llama-ccp-win32-arm64");
 const electronCandidates = [
   process.env.ELECTRON_DIST,
   path.join(workspace, "node_modules", "electron", "dist"),
+  "D:\\Users\\ASUS\\Desktop\\Alice桌宠\\node_modules\\electron\\dist",
 ].filter(Boolean);
 const electronDist = electronCandidates.find((dir) => fs.existsSync(path.join(dir, "electron.exe")));
 if (!electronDist) {

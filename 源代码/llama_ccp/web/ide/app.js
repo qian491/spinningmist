@@ -713,6 +713,39 @@ function chapterProgressBar(progress) {
     h("i", { class: progress.needsFork ? "" : "full", style: `width:${Math.max(0, Math.min(100, progress.pct))}%` }));
 }
 
+/* ================================================================ staging: director-authored appearance order */
+function appearanceTableElement(orders, { compact = false } = {}) {
+  const sourceLabel = { director: "导演生成", director_partial: "导演部分生成·已补全", fallback: "骰选回退", legacy: "旧章回填" };
+  const list = (orders || []).filter((item) => item && item.entries && item.entries.length);
+  const wrap = h("div", { class: "appearance-order" + (compact ? " compact" : "") });
+  if (!list.length) {
+    wrap.appendChild(h("p", { class: "side-hint", text: "尚无人物出场顺序表。生成新章节时，导演会先选角并排出登场顺序。" }));
+    return wrap;
+  }
+  for (const table of list.slice(-3).reverse()) {
+    const source = table.source || "legacy";
+    wrap.appendChild(h("div", { class: "appearance-order-head" },
+      h("b", { text: `第 ${table.chapter} 章` }),
+      h("span", { class: "meta-chip appearance-source " + source, text: sourceLabel[source] || source }),
+      h("span", { class: "side-hint", style: "margin-left:auto", text: `${table.entries.length} 位 · ${source === "legacy" ? "按旧章出镜顺序回填" : source === "fallback" ? "骰选兜底名单" : "导演选角结果"}` })));
+    const rows = h("div", { class: "appearance-order-rows", role: "table", "aria-label": `第 ${table.chapter} 章人物出场顺序表` });
+    for (const row of table.entries) {
+      rows.appendChild(h("div", { class: "appearance-order-row", role: "row" },
+        h("span", { class: "appearance-rank", text: String(row.order) }),
+        h("span", { class: "appearance-name", text: row.name }),
+        compact ? null : h("span", { class: "appearance-role", text: row.role || "" }),
+        h("span", { class: "appearance-cue", text: row.entrance || (source === "director" ? "按导演顺序登场" : "按骰选顺序登场") })));
+    }
+    wrap.appendChild(rows);
+  }
+  return wrap;
+}
+
+function latestAppearanceOrder() {
+  const orders = IDE.detail && IDE.detail.appearance_orders;
+  return orders && orders.length ? orders[orders.length - 1] : null;
+}
+
 /* ================================================================ welcome pane */
 function buildWelcomePane() {
   const detail = IDE.detail;
@@ -756,6 +789,8 @@ function buildWelcomePane() {
       h("div", { class: "ww-sub", style: "margin:0", text: record ? (record.imported ? `最近一章：第 ${record.number} 章 · 导入原稿${record.imported_from ? " · " + record.imported_from : ""}` : `最近一章：第 ${record.number} 章 · ${record.event.category} · ${record.outcome.name} · 出镜 ${record.cast.join("、")}${progress.needsFork ? " · 剧情分叉续写中" : ""}`) : "尚未开篇：在左侧“创作控制”里点击“生成下一章”。" }),
     );
     right.appendChild(card);
+    right.appendChild(h("h3", { text: "人物出场顺序表 · 导演选角" }));
+    right.appendChild(appearanceTableElement(latestAppearanceOrder() ? [latestAppearanceOrder()] : [], { compact: true }));
   const quick = h("div", { class: "ww-quick", style: "gap:6px 12px;margin-bottom:18px;flex-wrap:wrap" },
       progress.hasChapter && progress.needsFork ? h("button", { type: "button", class: "vsc-btn small", onclick: () => { activateView("write"); triggerGenerate(); } }, icon("play"), `剧情分叉 · 续写第 ${progress.number} 章`) : null,
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => { addChapterTab(Math.max(1, detail.rounds.length), true); renderTabs(); renderActiveEditor(); renderSidebar(); } }, icon("book"), detail.rounds.length ? "打开最新章节" : "打开第一章"),
@@ -828,6 +863,13 @@ function buildChapterPane(tab) {
   view.appendChild(h("div", { class: "chapter-submeta", text: imported
     ? `外部导入原稿 · ${record.imported_from || "粘贴文本"}${record.imported_at ? " · " + record.imported_at : ""} · 共 ${progress.chars} 字 · 非骰子/模型生成，已视为完成章节；下次生成从第 ${record.number + 1} 章开始`
     : `${record.event.category} · ${record.event.text.slice(0, 48)}${record.event.text.length > 48 ? "…" : ""}${progress.target > 0 ? ` · 本章 ${progress.chars}/${progress.target} 字${progress.needsFork ? (progress.isLatest ? "（未满，可进行剧情分叉续写，新字数继续计入本章）" : "（未满）") : "（已写满）"}` : ""}` }));
+  const chapterOrders = (detail.appearance_orders || []).filter((item) => Number(item.chapter) === Number(record.number));
+  if (chapterOrders.length) {
+    const orderDetails = h("details", { class: "chapter-details appearance-order-details", open: true });
+    orderDetails.appendChild(h("summary", { text: "人物出场顺序表 · 导演选角与登场顺序" }));
+    orderDetails.appendChild(appearanceTableElement(chapterOrders));
+    view.appendChild(orderDetails);
+  }
   if (editing) {
     const editWrap = h("div", { class: "chapter-edit-wrap" });
     editWrap.appendChild(h("div", { class: "chapter-edit-hint" }, icon("edit"), "直接编辑本章正文（支持多段、换行）。", h("b", { text: " Ctrl+S 保存" }), "；保存后立即写回 state.json / novel.md，重新统计字数并重建本章长期记忆。关系数值不会因手改正文自动重算。"));
@@ -1516,6 +1558,13 @@ function buildWriteView() {
   } else {
     wrap.appendChild(h("p", { class: "side-hint", style: "margin:0 0 8px", text: `尚未开篇。下一次生成第 1 章；每章写满 ${progress.target} 字前，新的生成都会作为剧情分叉续入当前章，新字数只计入当前章，写满后才开启下一章。` }));
   }
+  if (latestAppearanceOrder()) {
+    wrap.appendChild(h("div", { class: "side-section appearance-order-section" },
+      h("div", { class: "side-title-row", style: "margin-bottom:4px" },
+        h("label", { class: "side-label", style: "margin:0", text: "人物出场顺序表" }),
+        h("span", { class: "side-hint", style: "margin:0", text: "导演负责选角与顺序" })),
+      appearanceTableElement([latestAppearanceOrder()])));
+  }
   const note = h("textarea", { class: "vsc-textarea", id: "side-note", rows: "3", placeholder: "导演指示（可选），例如：让沈砚开始怀疑白鹭，但不要立刻撕破脸。", value: c.note });
   note.value = c.note;
   note.addEventListener("input", () => { c.note = note.value; });
@@ -1652,12 +1701,14 @@ function buildLibrarySidebarItem(item, archived) {
   const actions = h("div", { class: "lib-item-actions" });
   if (archived) {
     actions.appendChild(h("button", { type: "button", class: "mini-btn", onclick: () => openRestoreModal(item) }, icon("restore"), "恢复"));
+    actions.appendChild(h("button", { type: "button", class: "mini-btn danger", onclick: () => openDeleteModal(item, true), title: "从归档中永久删除" }, icon("trash"), "永久删除"));
   } else {
     actions.appendChild(h("button", { type: "button", class: "mini-btn", onclick: () => openProjectFromSidebar(item.id) }, icon("folder"), "打开"));
     actions.appendChild(h("button", { type: "button", class: "mini-btn", onclick: () => openCloneModal(item) }, icon("clone"), "克隆"));
     actions.appendChild(h("button", { type: "button", class: "mini-btn", onclick: () => openRenameModal(item) }, icon("edit"), "重命名"));
     actions.appendChild(h("button", { type: "button", class: "mini-btn", onclick: () => openArchiveModal(item) }, icon("archive"), "归档"));
     actions.appendChild(h("button", { type: "button", class: "mini-btn", onclick: () => openTagsModal(item) }, icon("tag"), "标签"));
+    actions.appendChild(h("button", { type: "button", class: "mini-btn danger", onclick: () => openDeleteModal(item, false), title: "永久删除项目文件夹" }, icon("trash"), "删除"));
   }
   return h("div", { class: "lib-item" + (item.id === IDE.pid && !archived ? " current" : ""), dataset: { project: item.id } }, top, h("div", { class: "lib-item-meta", text: meta }), tags, actions);
 }
@@ -1933,7 +1984,15 @@ function buildLocalScanCard() {
   if (!scan) { card.appendChild(h("div", { class: "empty-note", text: "正在扫描本地模型…" })); return card; }
   const models = scan.models || [];
   if (!models.length) {
-    card.appendChild(h("div", { class: "empty-note", text: "没有扫描到 .gguf 本地模型。把模型文件放进项目 models/、配置目录，或设置环境变量 LLAMA_CCP_MODEL_DIRS 后点“重新扫描本地模型”。" }));
+    const hasProvider = Boolean(((IDE.modelsCenter.data || {}).providers || []).length);
+    const guide = h("div", { class: "fresh-model-guide", id: "fresh-model-guide" },
+      h("b", { text: "这台电脑还没有本地模型——可以先下载一个，或者直接接入云端 API。" }),
+      h("p", { text: "不需要另装 Python 或推理引擎：Spinning Mist 已内置 llama.cpp，下载完 GGUF 后点“设为生成模型”就能用。首次使用建议下载 Qwen2.5 0.5B（约 469 MB）；如果想要更好的文笔，也可以配置 DeepSeek 等云端接口。" }),
+      h("div", { class: "fresh-model-actions" },
+        h("button", { type: "button", class: "vsc-btn small", onclick: () => { const target = document.querySelector("#models-downloads-body"); if (target) target.scrollIntoView({ behavior: "smooth", block: "start" }); } }, icon("cpu"), "下载本地模型"),
+        h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => { const target = document.querySelector(".provider-add-row"); if (target) target.scrollIntoView({ behavior: "smooth", block: "start" }); } }, icon("network"), hasProvider ? "查看云端 API 接口" : "配置云端 API" )),
+      h("small", { text: "也可以把已有 .gguf 放进 models/ 目录后点“重新扫描本地模型”。" }));
+    card.appendChild(guide);
   } else {
     card.appendChild(h("div", { class: "runtime-sub" },
       h("span", { text: `发现 ${scan.counts?.total || models.length} 个模型：生成 ${scan.counts?.llm || 0} · 向量 ${scan.counts?.embedding || 0}` }),
@@ -4408,6 +4467,56 @@ function openRestoreModal(item) {
   openModal("RESTORE ARCHIVE // 项目库", "恢复归档项目", form);
 }
 
+function openDeleteModal(item, archived = false) {
+  const targetTitle = String(item.title || "");
+  const submit = h("button", { type: "submit", class: "vsc-btn danger", text: "永久删除", disabled: true });
+  const errorBox = h("div", { class: "form-error hidden" });
+  const input = h("input", { type: "text", class: "vsc-input", id: "delete-confirm-input", autocomplete: "off", spellcheck: "false", placeholder: `输入完整标题：${targetTitle}` });
+  input.addEventListener("input", () => { submit.disabled = input.value.trim() !== targetTitle; });
+  const detail = archived
+    ? `归档目录 projects/_archive/${item.archive_id}/ 会被整个删除，包括其中的章节、设定、角色单卡、关系、向量记忆与归档备份。`
+    : `项目目录 projects/${item.id}/ 会被整个删除，包括其中的章节、设定、角色单卡、关系、向量记忆与全部运行记录。`;
+  const form = h("form", { class: "modal-form" },
+    h("div", { class: "delete-warning" },
+      h("b", { text: "这是永久删除，不会进入归档区。" }),
+      h("span", { text: "删除后无法在应用内恢复，请确认已不再需要这个项目。" })),
+    h("div", { class: "meta-preview" }, archived ? "将永久删除归档 " : "将永久删除 ", h("b", { text: `《${item.title}》` }), ` · ${item.rounds} 章 · ${formatNumber(item.words || 0)} 字`),
+    h("p", { class: "form-help", text: detail }),
+    h("label", { class: "side-label", for: "delete-confirm-input", text: `请输入完整项目标题「${targetTitle}」以确认` }),
+    input,
+    errorBox,
+    h("div", { class: "modal-actions" }, modalCancel("取消"), submit));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (IDE.modalBusy || submit.disabled) return;
+    errorBox.classList.add("hidden");
+    IDE.modalBusy = true; submit.disabled = true; submit.textContent = "正在永久删除…";
+    try {
+      const wasCurrent = !archived && IDE.pid === item.id;
+      const result = archived
+        ? await api("/api/library/delete_archived", { method: "POST", body: { archive_id: item.archive_id, confirm: input.value.trim() } })
+        : await api(`/api/projects/${encodeURIComponent(item.id)}/delete`, { method: "POST", body: { confirm: input.value.trim() } });
+      IDE.library = result.library; IDE.projects = result.library.projects || [];
+      IDE.modalBusy = false; closeModal();
+      if (wasCurrent) {
+        if (IDE.projects.length) await loadProject(IDE.projects[0].id, { resetTabs: true, silent: true });
+        else { IDE.pid = null; IDE.detail = null; IDE.tabs = []; IDE.activeTabId = null; renderNoProject(); }
+        IDE.activeView = "library"; renderEverything();
+      } else {
+        if (IDE.activeView === "library") renderSidebar();
+        if (activeTab() && activeTab().kind === "welcome") renderActiveEditor();
+        renderStatusbar();
+      }
+      toast(`已永久删除《${result.title}》`, "success");
+    } catch (err) {
+      IDE.modalBusy = false; submit.textContent = "永久删除"; submit.disabled = input.value.trim() !== targetTitle;
+      errorBox.textContent = err.message; errorBox.classList.remove("hidden");
+    }
+  });
+  openModal("DELETE FOREVER // 项目库", "永久删除项目", form);
+  setTimeout(() => input.focus(), 0);
+}
+
 async function openAboutModal() {
   let info = {};
   try { info = (await window.desktop?.getInfo?.()) || {}; } catch (err) { info = {}; }
@@ -4442,7 +4551,7 @@ function showReadmeModal() {
       h("h4", { text: "项目库" }),
     h("p", { text: "左侧项目库可搜索、按状态筛选、收藏、编辑标签、重命名标题与目录、克隆世界观、安全归档与恢复。新建项目可选 Spinning Mist 01 示例或空白模板，默认按 Spinning Mist 系列命名。" }),
       h("h4", { text: "注意" }),
-      h("p", { text: "模型按需加载：本地 GGUF 模型在首次生成/检查时启动，关闭应用会释放由本应用启动的模型；也可在模型中心切换云端接口。生成耗时主要取决于模型、上下文长度与每轮字数，可在左侧“时间花费”查看明细。" })),
+      h("p", { text: "本机 GPU Vulkan 后端不可用、Qwen2.5-14B 未完成部署，当前桌面版实际使用本地 CPU 的 Llama 3.1 8B 与 bge-m3。生成时间主要花在提示词预填和输出生成；详见工作区 TIME_REPORT.md。" })),
     h("div", { class: "modal-actions" }, modalCancel("关闭")));
   openModal("HELP // SPINNING MIST · LLAMA-CCP", "Spinning Mist 使用说明", content);
 }

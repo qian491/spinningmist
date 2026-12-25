@@ -136,8 +136,10 @@ def build_director_messages(
     relation_directives: str = "",
     terrain_context: str = "",
     shorthand_context: str = "",
+    allow_cast_selection: bool = False,
 ) -> list[dict[str, str]]:
     count = generation["options_count"]
+    max_actors = max(1, int(generation.get("actors_per_round") or 2))
     system = (
         "你是一位经验丰富的中文长篇小说导演，擅长设计有张力、可落地、彼此不同的情节走向。"
         "你只做导演构思，不写正文，也不代替角色完成整章。"
@@ -158,6 +160,15 @@ def build_director_messages(
             f"本章只有这些角色可以出场、说话、行动和做出决定：{cast_names}。"
             "名单外的任何角色都不得在你的走向里出场、发言或采取行动；即使事件卡提到了他们，也只能把相关内容作为已经发生的背景、传闻或物证，交给在场的出镜角色去面对。不要写“某人突然出现”把名单外角色拉进现场。"
         )
+    elif allow_cast_selection:
+        task = (
+            "【导演选角与出场顺序——最优先】\n"
+            f"你是本章导演，先亲自决定本章出场人物：从下方【全部候选人物】中选 1 到 {max_actors} 位（不得重复、不得选候选外的角色）。"
+            "如果事件卡点名了某个角色，必须选入。\n"
+            "然后按实际登场先后输出【人物出场顺序表】；顺序就是本章演员入戏与说话的顺序，第一个先登场。"
+            "再为下一章设计剧情走向：走向中的行动者只能是你在出场顺序表里选中的角色，绝不能使用未选中的人。"
+            "【骰选参考】里的出镜角色只是兜底参考：只有你的出场顺序表缺失或不合法时，系统才会采用骰选名单。"
+        )
     else:
         task = (
             f"【任务与出镜名单——最优先的硬约束】\n请为下一章设计 {count} 个具体、彼此不同的剧情走向，供作者用骰子抽取一个。"
@@ -174,38 +185,64 @@ def build_director_messages(
             f"5. 尊重世界规则和角色设定；不新增重要设定，不解决所有悬念，作者指示优先。只写第 {fork_context['number']} 章接下来的这一段，不要写后续章节提纲，不要替旁白写正文。",
             f"【输出格式】只输出 {count} 行带编号的走向，每行以“1. ”这样的格式开头，不要标题、不要解释、不要空话。",
         ]
+    elif allow_cast_selection:
+        requirements = [
+            "【写作要求】",
+            f"0. 先选角：只能从【全部候选人物】中选 1 到 {max_actors} 位，每人最多一次；事件卡点名的角色必须选入。不要照抄骰选参考，除非你确实想让这些角色出场。",
+            "1. 紧接着输出【人物出场顺序表】，每行“序号. 角色名｜出场时机/作用（不超过20字）”。列出且只列出你选中的角色；先后顺序决定演员入戏顺序。",
+            "2. 每个走向都必须把事件卡和结局骰的后果当作本章核心事件来展开，不能绕开、淡化或改成别的事件。",
+            "3. 每个走向的主要行动者只能是你选中的角色；不得让未选中的人出场、发言、行动或做出决定。",
+            f"4. 每个走向用 1 到 2 句话写清：谁采取什么具体行动、冲突或阻力落在哪里、留下什么后果或悬念；整行不超过 55 个汉字；共给 {count} 个编号走向，彼此策略不同。",
+            "5. 尊重世界规则和角色设定；不新增重要设定，不解决所有悬念，作者指示优先。只写这一章，不写后续总结，不替旁白写正文。",
+            "【输出格式】严格按以下顺序：先「【人物出场顺序表】」与表行，再「【剧情走向】」与编号走向。不要输出选角解释或空话。",
+        ]
     else:
         requirements = [
             "【写作要求】",
+            f"0. 你是本章导演，先根据事件卡、结局骰和出镜名单排出本章的「人物出场顺序表」。只能用这些出镜角色：{cast_names}；每人恰好列出一次，顺序就是演员入戏与登场的先后。每行写清顺序号、角色名、以及一句不超过20字的出场时机/作用。",
             "1. 每个走向都必须把事件卡和结局骰的后果当作本章核心事件来展开，不能绕开、淡化或改成别的事件。",
             f"2. 每个走向的主要行动者只能是 {cast_names}；不要改变出镜名单，不要凭空加入其他角色。",
             f"3. 每个走向用 1 到 2 句话写清：谁采取什么具体行动、冲突或阻力落在哪里、留下什么后果或悬念；整行不超过 55 个汉字。",
             "4. 各走向之间要有明显差异：分别侧重正面交锋、暗中调查、关系试探、冒险行动、以退为进等不同策略，不要只换措辞。",
             "5. 尊重世界规则和角色设定；不新增重要设定，不解决所有悬念，作者指示优先。只写这一章要发生的事，不要写后续总结，不要替旁白写正文。",
-            f"【输出格式】只输出 {count} 行带编号的走向，每行以“1. ”这样的格式开头，不要标题、不要解释、不要空话。",
+            "【输出格式】先输出标题行「【人物出场顺序表】」，下面每行“序号. 角色名｜出场时机/作用”；再另起一行输出「【剧情走向】」，下面只输出 "
+            f"{count} 行带编号的走向，每行以“1. ”这样的格式开头。不要解释、不要空话。",
         ]
-    user = "\n\n".join(
-        [
-            task,
-            render_world_bible(project),
-            render_style(project),
-            ("【前情与本章现有正文】\n" if fork_context else "【前情与最近正文】\n") + history,
-            "\n".join(
-                [
-                    "【本章已抽出的随机结果——必须作为剧情核心，不得忽略或改写】",
-                    f"- 出镜角色（按入戏顺序）：{cast_line}",
-                    f"- 事件卡[{category}]：{event}",
-                    f"- 结局骰：1d6={outcome['roll']} → {outcome['name']}：{outcome['description']}",
-                ]
-            ),
-            f"【本轮出镜角色资料】\n{cast_profiles}",
-            "【作者本轮额外指示】\n" + (user_note if user_note else "无。"),
-            relation_directives,
-            terrain_context,
-            shorthand_context,
-            "\n".join(requirements),
-        ]
-    )
+    candidates = ""
+    if allow_cast_selection and not fork_context:
+        candidates = "【全部候选人物（可从中选择本轮出场）】\n" + "\n".join(
+            f"- {item.name}（{item.role}；聚光权重 {item.spotlight:g}）：{item.personality[:64]}"
+            for item in characters
+        )
+    user_parts = [
+        task,
+        render_world_bible(project),
+        render_style(project),
+        ("【前情与本章现有正文】\n" if fork_context else "【前情与最近正文】\n") + history,
+    ]
+    if allow_cast_selection and not fork_context:
+        user_parts.append("【本章已抽出的随机结果——事件与结局必须作为剧情核心】\n"
+                          f"- 事件卡[{category}]：{event}\n"
+                          f"- 结局骰：1d6={outcome['roll']} → {outcome['name']}：{outcome['description']}\n"
+                          f"- 出镜角色（按入戏顺序）：{cast_line}\n"
+                          "（上面这一行是骰选兜底参考，不是最终名单；若你给出有效的【人物出场顺序表】，以你的选角为准。）")
+        user_parts.append(candidates)
+    else:
+        user_parts.append("\n".join([
+            "【本章已抽出的随机结果——必须作为剧情核心，不得忽略或改写】",
+            f"- 出镜角色（按入戏顺序）：{cast_line}",
+            f"- 事件卡[{category}]：{event}",
+            f"- 结局骰：1d6={outcome['roll']} → {outcome['name']}：{outcome['description']}",
+        ]))
+    user_parts.extend([
+        f"【本轮出镜角色资料】\n{cast_profiles}",
+        "【作者本轮额外指示】\n" + (user_note if user_note else "无。"),
+        relation_directives,
+        terrain_context,
+        shorthand_context,
+        "\n".join(requirements),
+    ])
+    user = "\n\n".join(user_parts)
     return _messages(system, user)
 
 

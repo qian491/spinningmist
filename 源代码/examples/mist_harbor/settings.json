@@ -11,7 +11,12 @@
       "ctx_size": 8192,
       "parallel": 1,
       "startup_timeout_seconds": 150,
-      "extra_args": ["--no-webui", "--no-warmup", "--log-colors", "off"]
+      "extra_args": [
+        "--no-webui",
+        "--no-warmup",
+        "--log-colors",
+        "off"
+      ]
     },
     "api_key": "",
     "api_key_env": "LLAMA_API_KEY",

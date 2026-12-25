@@ -38,6 +38,7 @@ from .prompts import (
 from .rng import choose_branch, draw_event, fork_rng, pick_cast, roll_outcome, round_rng
 from .terrain import ensure_terrain, load_terrain, terrain_summary
 from . import shorthand as shorthand_mod
+from .staging import normalize_stored_order, parse_appearance_order, parse_cast_selection
 
 VERSION = 1
 RUNTIME_FILES = (
@@ -791,29 +792,49 @@ class NovelEngine:
         relation_directives: str = "",
         terrain_context: str = "",
         shorthand_context: str = "",
-    ) -> list[str]:
-        cast_names = {item.name for item in cast}
-        unprompted_outsiders = [
-            item.name for item in self.characters if item.name not in cast_names and item.name not in event
-        ]
+        allow_cast_selection: bool = False,
+    ) -> tuple[list[str], dict[str, Any], list[Character]]:
+        """Ask the director for the cast order table and plot options.
+
+        New chapters: the director selects 1..actors_per_round characters from
+        the full roster and orders them. The dice-weighted cast is only the
+        fallback when the model omits or invalidates the table. Forks keep the
+        existing cast and only request continuation options.
+        """
+        all_names = [item.name for item in self.characters]
+        by_name = {item.name: item for item in self.characters}
+        fallback_names = [item.name for item in cast]
+        fallback_order = normalize_stored_order({"source": "fallback", "entries": []}, fallback_names)
+        max_actors = max(1, int(self.generation.get("actors_per_round") or 2))
+        required = [item.name for item in self.characters if item.name in event]
+        wanted = int(self.generation["options_count"])
         last_raw = ""
         saw_options = False
         best_valid: list[str] = []
-        wanted = int(self.generation["options_count"])
+        best_order = fallback_order
+        best_cast = list(cast)
+        prompt_cast = list(cast)
         for attempt in range(2):
             messages = build_director_messages(
-                self.project, self.characters, cast, history, category, event, outcome, note, self.generation,
+                self.project, self.characters, prompt_cast, history, category, event, outcome, note, self.generation,
                 fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context,
-                shorthand_context=shorthand_context,
+                shorthand_context=shorthand_context, allow_cast_selection=allow_cast_selection and not fork_context,
             )
             if attempt > 0:
-                context_label = "剧情分叉的走向" if fork_context else "剧情走向"
-                messages[1]["content"] += (
-                    f"\n\n【重要修正】上一次的输出不合要求：要么让不在出镜名单里的角色出场或行动了，要么合规的{context_label}不足 {wanted} 个。"
-                    f"本次必须给出 {wanted} 个编号清晰、彼此不同且都合规的走向；只能让以下角色行动、说话、做出决定："
-                    + "、".join(item.name for item in cast) + "。"
-                    "名单外的角色最多只能被背景提及，绝不能出场、发言或推动情节。"
-                )
+                if allow_cast_selection and not fork_context:
+                    messages[1]["content"] += (
+                        f"\n\n【重要修正】上一次的输出不合要求：请先从【全部候选人物】中选 1 到 {max_actors} 位，写出有效的【人物出场顺序表】"
+                        f"（不可重复、不可选候选外角色，事件点名角色必须选入），再给 {wanted} 个合规的剧情走向。"
+                        "走向中只能由你在出场顺序表里选中的角色行动、说话和做决定；不可把未选中角色当作在场行动者。"
+                    )
+                else:
+                    context_label = "剧情分叉的走向" if fork_context else "剧情走向"
+                    messages[1]["content"] += (
+                        f"\n\n【重要修正】上一次的输出不合要求：要么让不在出镜名单里的角色出场或行动了，要么合规的{context_label}不足 {wanted} 个。"
+                        f"本次必须给出 {wanted} 个编号清晰、彼此不同且都合规的走向；只能让以下角色行动、说话、做出决定："
+                        + "、".join(item.name for item in prompt_cast) + "。"
+                        "名单外的角色最多只能被背景提及，绝不能出场、发言或推动情节。"
+                    )
             raw = self._call(
                 "director",
                 messages[0]["content"],
@@ -821,30 +842,59 @@ class NovelEngine:
                 label=(
                     f"第 {number} 章 · 剧情分叉 {fork_context['fork_index']} · 导演设计分叉走向"
                     if fork_context
-                    else f"第 {number} 章 · 导演设计剧情分支"
+                    else f"第 {number} 章 · 导演选角并设计剧情分支"
                 ),
             )
             last_raw = raw
-            options = parse_options(raw, wanted)
+            selected_cast = list(prompt_cast) if not allow_cast_selection else list(cast)
+            order = fallback_order
+            if allow_cast_selection and not fork_context:
+                found, option_text = parse_cast_selection(raw, all_names, max_actors, required)
+                if found:
+                    selected_cast = [by_name[row["name"]] for row in found]
+                    selected_names = [item.name for item in selected_cast]
+                    order = normalize_stored_order(
+                        {"source": "director", "entries": found}, selected_names,
+                        {item.name: item.role for item in self.characters},
+                    )
+                    order["source"] = "director"
+                    prompt_cast = list(selected_cast)
+                else:
+                    selected_cast = list(cast)
+                    order = fallback_order
+                    prompt_cast = list(cast)
+            else:
+                order, option_text = parse_appearance_order(raw, fallback_names)
+                if fork_context:
+                    order = normalize_stored_order({"source": "fallback", "entries": []}, fallback_names)
+            options = parse_options(option_text, wanted)
             if not options:
                 continue
             saw_options = True
-            valid = [option for option in options if not any(name in option for name in unprompted_outsiders)]
+            selected_names = {item.name for item in selected_cast}
+            outsiders = [name for name in all_names if name not in selected_names and name not in event]
+            valid = [option for option in options if not any(name in option for name in outsiders)]
             if len(valid) > len(best_valid):
                 best_valid = valid
+                best_order = order
+                best_cast = list(selected_cast)
             if len(valid) >= min(2, wanted):
-                return valid
+                if allow_cast_selection and order.get("source") != "director":
+                    self._emit("导演没有给出有效的人物出场顺序表，本轮按骰选出镜顺序入场。")
+                return valid, order, selected_cast
             self._emit(
                 "剧情分叉的合规格走向不足，正在按出镜名单与分支数量重写…"
                 if fork_context
-                else "导演的合规格走向不足，正在按出镜名单与分支数量重写…"
+                else "导演的合规格走向不足，正在按候选名单与分支数量重写（同时重新选角并排定出场顺序）…"
             )
         if best_valid:
-            return best_valid
+            if allow_cast_selection and best_order.get("source") != "director":
+                self._emit("导演没有给出有效的人物出场顺序表，本轮按骰选出镜顺序入场。")
+            return best_valid, best_order, best_cast
         if not saw_options:
             raise EngineError("导演没有给出可解析的剧情走向，请重试这一轮。模型原始输出片段：" + last_raw[:160])
         raise EngineError(
-            "导演连续两次让不在出镜名单里的角色出场，这一轮已中止且没有保存。请重试，或在 world.json 里检查事件卡。"
+            "导演连续两次安排未入选角色出场或未给出足够合规走向，这一轮已中止且没有保存。请重试，或在 world.json 里检查事件卡。"
         )
 
     def _actor_turn(
@@ -1248,8 +1298,17 @@ class NovelEngine:
             terrain_context = terrain["prompt"] if terrain else ""
             shorthand_context, _bindings_entry = self._shorthand_prepare(number, cast, terrain, 0)
 
-            self._emit(f"第 {number} 章 · 导演正在设计 {self.generation['options_count']} 个剧情分支…")
-            options = self._plan_options(cast, history, category, event, outcome, note, number, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
+            self._emit(f"第 {number} 章 · 导演正在设计 {self.generation['options_count']} 个剧情分支…（先选角并排定人物出场顺序）")
+            options, appearance_order, cast = self._plan_options(
+                cast, history, category, event, outcome, note, number,
+                relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context,
+                allow_cast_selection=True,
+            )
+            if appearance_order.get("source") == "director":
+                # The director's table replaced the fallback dice cast: do not present dice as the reason for the cast.
+                rolls[:] = [entry for entry in rolls if entry.get("kind") != "cast"]
+                rolls.append({"kind": "cast_order", "label": "导演排定人物出场顺序", "notation": "导演", "result": " → ".join(item.name for item in cast), "source": "director"})
+            self._emit("人物出场顺序表（导演）：" + " → ".join(f"{row['order']}.{row['name']}" for row in appearance_order.get("entries", [])))
             try:
                 chosen_index, direction, branch_log = choose_branch(rng, options, overrides.get("branch"))
             except ValueError as exc:
@@ -1286,6 +1345,7 @@ class NovelEngine:
             "event": {"category": category, "text": event},
             "outcome": outcome,
             "cast": [item.name for item in cast],
+            "appearance_order": appearance_order,
             "options": options,
             "chosen_index": chosen_index,
             "direction": direction,
@@ -1414,7 +1474,7 @@ class NovelEngine:
             self._emit(
                 f"第 {number} 章尚未写满 {target} 字（当前 {current_chars} 字）· 开始剧情分叉 {fork_index}，新字数只续入本章…"
             )
-            options = self._plan_options(cast, history, category, event, outcome, note, number, fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
+            options, _appearance_order, _selected_cast = self._plan_options(cast, history, category, event, outcome, note, number, fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
             try:
                 chosen_index, direction, branch_log = choose_branch(rng, options, branch_override)
             except ValueError as exc:

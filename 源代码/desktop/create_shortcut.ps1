@@ -6,13 +6,23 @@ $dist = Join-Path $root "dist\llama-ccp-win32-arm64"
 $icon = Join-Path $root "desktop\assets\icon.ico"
 $appDir = Join-Path $dist "resources\app"
 if (-not (Test-Path -LiteralPath $appDir)) { throw "Packaged app not found: $appDir (run node desktop\build.mjs first)" }
-# Use the Electron runtime inside dist (built by desktop/build.mjs). The first launch
-# from Explorer may show Windows SmartScreen because the runtime is unsigned; choose
-# "More info -> Run anyway", or launch from a terminal via start-desktop.cmd.
-$exe = Join-Path $dist "electron.exe"
-$arguments = '"resources\app"'
-$workDir = $dist
-if (-not (Test-Path -LiteralPath $exe)) { throw "Electron runtime not found: $exe" }
+# Prefer the already-installed Electron runtime beside this workspace (same 45.8.2
+# ARM64 build) and fall back to the complete runtime inside dist. Note: the first
+# launch from Explorer may show Windows SmartScreen because the runtime is unsigned;
+# choose "More info -> Run anyway", or launch from a terminal via start-desktop.cmd.
+$trusted = Get-ChildItem -LiteralPath (Split-Path $root -Parent) -Directory -Filter "Alice*" -ErrorAction SilentlyContinue |
+  ForEach-Object { Join-Path $_.FullName "node_modules\electron\dist\electron.exe" } |
+  Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($trusted) {
+  $exe = $trusted
+  $arguments = '"' + $appDir + '"'
+  $workDir = $root
+} else {
+  $exe = Join-Path $dist "electron.exe"
+  $arguments = '"resources\app"'
+  $workDir = $dist
+  if (-not (Test-Path -LiteralPath $exe)) { throw "Electron runtime not found: $exe" }
+}
 $shortcutName = "Spinning Mist.lnk"
 $shortcutPath = Join-Path $root $shortcutName
 $shell = New-Object -ComObject WScript.Shell

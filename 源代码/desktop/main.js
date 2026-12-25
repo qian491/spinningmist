@@ -76,6 +76,16 @@ function appendSplashLog(text) {
   }
 }
 
+function splashSafeText(text) {
+  // Keep local service addresses in desktop.log for diagnostics, but never show
+  // them on the launch screen. Handles 127.0.0.1/localhost with optional port.
+  return String(text || "")
+    .replace(/https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/[^\s]*)?/gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[：:]\s*$/, "");
+}
+
 function findFreePort(start = 8765) {
   return new Promise((resolve, reject) => {
     const tryPort = (port, remaining) => {
@@ -154,10 +164,11 @@ function startBackend() {
         for (const rawLine of lines) {
           const line = rawLine.trim();
           if (!line) continue;
-          log("backend: " + line);
-          appendSplashLog(line);
           const clean = line.replace(/^[·\s]+/, "");
-        if (/正在启动本机|正在加载模型|本机模型已就绪|向量模型已就绪|Spinning Mist 已启动|正在启动本地/.test(clean)) updateSplash(clean);
+          log("backend: " + line);
+          const splashLine = splashSafeText(clean);
+          if (splashLine) appendSplashLog(splashLine);
+          if (splashLine && /正在启动本机|正在加载模型|本机模型已就绪|向量模型已就绪|Spinning Mist 已启动|正在启动本地/.test(splashLine)) updateSplash(splashLine);
         }
       };
       backendProc.stdout.on("data", onData);
