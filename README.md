@@ -125,7 +125,7 @@ python -X utf8 -m unittest discover -s tests
 - 随附引擎位于 `源代码/engine/cpu/`（安装版为 `backend/engine/cpu/`）；默认新项目设置用 `../../engine/cpu/llama-server.exe` 相对路径。
 - 新项目空白模板默认模型指向 `../../models/qwen2.5-0.5b-instruct-q4_k_m.gguf` 与 `../../models/bge-small-zh-v1.5-q8_0.gguf`，与下载中心的预设文件名一致。还没下载时启动本地模型会提示去下载，不会崩溃。
 - 旧项目仍保留自己的模型配置。若配置的引擎路径在另一台电脑不存在，会自动使用应用随附引擎；通过扫描设为当前模型时也会把路径修复为实际随附引擎。
-- 模型文件、Key 和个人作品数据都只应保存在本机，不要提交到仓库。`examples/` 是测试/演示示例，不代表当前用户作品。
+- `examples/` 是测试/演示示例，不代表当前用户作品。
 
 ## GitHub
 
