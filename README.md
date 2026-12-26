@@ -93,7 +93,7 @@ cd 源代码
 python -X utf8 novel.py ui --port 8781 --no-open
 ```
 
-浏览器打开 `http://127.0.0.1:8781/ide`。没有项目时在项目库点「新建项目」。也可以在后面加 `--project projects\<作品目录>` 直接打开指定作品。
+没有项目时在项目库点「新建项目」。也可以在后面加 `--project projects\<作品目录>` 直接打开指定作品。
 
 ```powershell
 python -X utf8 novel.py --help
