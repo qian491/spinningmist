@@ -125,6 +125,23 @@ class FakeLLM:
             return self._out(f"{name}的速写：衣角沾着夜雾，目光沉静而警觉。", on_token)
         if purpose == "reviewer":
             return self._out(json.dumps({"pass": True, "score": 95, "summary": "测试审查通过", "violations": []}, ensure_ascii=False), on_token)
+        if purpose == "comic":
+            name = self.characters[0].name if self.characters else "主角"
+            if "改编编剧" in system:
+                payload = {
+                    "title": "测试漫剧", "logline": "钟楼异响引出秘密", "tone": "悬疑",
+                    "characters": [{"name": name, "appearance": "黑发少女，旧式披风", "outfit": "深蓝长外套", "voice": "清冷克制", "personality": "谨慎"}],
+                    "scenes": [{"id": "S01", "location": "钟楼", "time": "夜", "summary": "主角发现钟声异常",
+                                "characters": [name], "beats": [{"id": "B01-01", "type": "action", "text": "主角抬头看向钟楼", "emotion": "警惕"},
+                                                                  {"id": "B01-02", "type": "dialogue", "character": name, "text": "这钟声不对。", "emotion": "压低声音"}]}],
+                }
+            else:
+                payload = {"title": "测试漫剧", "art_style": "日系动画电影感", "aspect_ratio": "9:16", "negative_prompt": "模糊，水印",
+                           "shots": [{"id": "SH001", "scene_id": "S01", "duration": 3, "shot_size": "中景", "camera": "缓慢推近",
+                                      "characters": [name], "action": "主角抬头望向钟楼", "dialogue": "这钟声不对。", "speaker": name, "narration": "", "sfx": "钟声", "image_prompt": "黑发少女站在钟楼下抬头望去，深蓝长外套，夜晚，日系动画电影感，电影构图"},
+                                     {"id": "SH002", "scene_id": "S01", "duration": 2.5, "shot_size": "特写", "camera": "静止",
+                                      "characters": [name], "action": "主角眼神变得警惕", "dialogue": "", "speaker": "", "narration": "钟楼里藏着秘密", "sfx": "风声", "image_prompt": "黑发少女特写，深蓝长外套，神情警惕，夜晚钟楼背景，日系动画电影感"}]}
+            return self._out(json.dumps(payload, ensure_ascii=False), on_token)
         raise AssertionError(f"unexpected purpose: {purpose}")
 
 

@@ -89,6 +89,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
             "description": 300,
             "relations": 360,
             "reviewer": 480,
+            "comic": 4096,
         },
     },
     "generation": {
@@ -136,6 +137,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "relations": "primary",
         "inspector": "primary",
         "reviewer": "auto",
+        "comic": "primary",
         "actors": {},
     },
     "providers": {},
@@ -603,7 +605,7 @@ def load_settings(project_dir: Path) -> dict[str, Any]:
         raise ConfigError("settings.json 的 llm.max_retries 必须是非负整数")
     if not isinstance(llm.get("extra_body"), dict):
         raise ConfigError("settings.json 的 llm.extra_body 应该是 JSON 对象")
-    for purpose in ("director", "actor", "narrator", "summary", "description", "relations", "reviewer"):
+    for purpose in ("director", "actor", "narrator", "summary", "description", "relations", "reviewer", "comic"):
         value = llm["max_tokens"].get(purpose)
         if not isinstance(value, int) or value <= 0:
             raise ConfigError(f"settings.json 的 llm.max_tokens.{purpose} 必须是正整数")
@@ -685,7 +687,7 @@ def load_settings(project_dir: Path) -> dict[str, Any]:
                 if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                     raise ConfigError(f"settings.json 的 providers.{name}.max_tokens.{purpose} 必须是正整数")
     allowed_routes = {"primary", "utility"} | set(providers.keys())
-    for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector", "reviewer"):
+    for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector", "reviewer", "comic"):
         allowed_for_purpose = allowed_routes | ({"auto"} if purpose == "reviewer" else set())
         if routing.get(purpose) not in allowed_for_purpose:
             choices = sorted(allowed_for_purpose)

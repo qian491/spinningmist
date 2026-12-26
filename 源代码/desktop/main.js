@@ -347,6 +347,9 @@ ipcMain.handle("app-info", () => ({
 ipcMain.on("renderer-dirty", (_event, dirty) => { rendererDirty = Boolean(dirty); });
 ipcMain.handle("clipboard:read", () => clipboard.readText());
 ipcMain.handle("clipboard:write", (_event, text) => { clipboard.writeText(String(text == null ? "" : text)); return true; });
+ipcMain.handle("shell:open-path", async (_event, target) => {
+  try { return await shell.openPath(String(target || "")); } catch (err) { return String(err.message || err); }
+});
 ipcMain.on("app-quit", () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
   else app.quit();

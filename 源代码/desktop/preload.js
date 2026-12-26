@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("desktop", {
     readText: () => ipcRenderer.invoke("clipboard:read"),
     writeText: (text) => ipcRenderer.invoke("clipboard:write", String(text == null ? "" : text)),
   },
+  openPath: (target) => ipcRenderer.invoke("shell:open-path", String(target == null ? "" : target)),
   onMenuAction: (callback) => ipcRenderer.on("menu-action", (_event, command) => callback(command)),
   onOpenProject: (callback) => ipcRenderer.on("open-project", (_event, pid) => callback(pid)),
 });

@@ -1,0 +1,132 @@
+"""AI comic-drama pipeline: script export, shot prompts and import handoff."""
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from llama_ccp import comic
+from llama_ccp.config import load_project
+from llama_ccp.web import WorkbenchServer
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ComicPipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.project = self.root / "projects" / "demo"
+        self.project.parent.mkdir(parents=True)
+        shutil.copytree(ROOT / "examples" / "mist_harbor", self.project)
+        from tests.test_llama_ccp import FakeEmbedding, FakeLLM
+        self.FakeLLM = FakeLLM; self.FakeEmbedding = FakeEmbedding
+        self.llms = []
+        def llm_factory(project, settings):
+            fake = FakeLLM(load_project(project)[1]); self.llms.append(fake); return fake
+        self.server = WorkbenchServer("127.0.0.1", 0, root=self.root, llm_factory=llm_factory,
+                                      embedding_factory=lambda project, settings: FakeEmbedding())
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True); self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown(); self.server.server_close(); self.thread.join(timeout=3); self.tmp.cleanup()
+
+    def _json(self, path, method="GET", body=None):
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers={"Content-Type": "application/json"} if data else {})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r: return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e: raise AssertionError(e.read().decode())
+
+    def _make_chapter(self):
+        engine = self.server.engine("demo")
+        engine.step("测试章节")
+        self.assertTrue(engine.state["rounds"])
+
+    def test_pipeline_creates_script_shots_prompts_and_handoff_files(self):
+        self._make_chapter()
+        before = (self.project / "novel.md").read_text(encoding="utf-8")
+        result = self._json("/api/projects/demo/comic/pipeline", "POST", {"chapters": [1], "target_duration": 30, "art_style": "日系动画电影感", "aspect_ratio": "9:16"})
+        ep = result["episode"]
+        self.assertEqual(ep["status"], "storyboard")
+        self.assertEqual([s["id"] for s in ep["script"]["scenes"]], ["S01"])
+        self.assertEqual(ep["script"]["scenes"][0]["beats"][1]["type"], "dialogue")
+        self.assertEqual(len(ep["storyboard"]["shots"]), 2)
+        self.assertEqual(ep["storyboard"]["total_duration"], 5.5)
+        self.assertIn("黑发少女", ep["storyboard"]["shots"][0]["image_prompt"])
+        self.assertTrue(ep["storyboard"]["shots"][0]["negative_prompt"])
+        # 导出文件写入稳定交接目录
+        handoff = Path(ep["exports"]["handoff_dir"])
+        self.assertTrue((handoff / "script.md").is_file())
+        self.assertTrue((handoff / "storyboard.csv").is_file())
+        self.assertTrue((handoff / "typetale_ai_import.md").is_file())
+        self.assertTrue((handoff / "prompts_jimeng.txt").is_file())
+        self.assertTrue((handoff / "prompts_doubao.txt").is_file())
+        csv_text = (handoff / "storyboard.csv").read_bytes()
+        self.assertTrue(csv_text.startswith(b"\xef\xbb\xbf"))
+        self.assertIn("SH001", csv_text.decode("utf-8"))
+        self.assertIn("image_prompt", json.loads((handoff / "storyboard.json").read_text(encoding="utf-8"))["shots"][0])
+        package = json.loads((handoff / "ai_comic_package.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["format"], "spinning-mist-ai-comic-v1")
+        self.assertEqual(len(package["episode"]["storyboard"]["shots"]), 2)
+        self.assertEqual((self.project / "novel.md").read_text(encoding="utf-8"), before)
+        state = self._json("/api/projects/demo/comic")
+        self.assertIn("中间剧本", state["script_markdown"])
+        self.assertIn("SH001", state["storyboard_markdown"])
+        self.assertEqual(len(state["prompts"]), 2)
+        self.assertTrue(any(c["purpose"] == "comic" for llm in self.llms for c in llm.calls))
+        models = self._json("/api/projects/demo/models")
+        self.assertIn("comic", [p["id"] for p in models["purposes"]])
+        self.assertEqual(models["routing"]["comic"], "primary")
+
+    def test_script_only_can_export_but_storyboard_requires_script(self):
+        self._make_chapter()
+        failed = urllib.request.Request(self.base + "/api/projects/demo/comic/storyboard", data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx: urllib.request.urlopen(failed, timeout=20)
+        self.assertEqual(ctx.exception.code, 400)
+        result = self._json("/api/projects/demo/comic/script", "POST", {"chapters": "1", "art_style": "国风厚涂"})
+        ep = result["episode"]
+        self.assertEqual(ep["status"], "script")
+        self.assertIsNone(ep["storyboard"])
+        exported = Path(result["export"]["dir"])
+        self.assertTrue((exported / "script.md").is_file())
+        self.assertFalse((exported / "storyboard.csv").exists())
+        state = self._json("/api/projects/demo/comic")
+        self.assertEqual(state["storyboard_markdown"], "")
+        # Editing the intermediate script is allowed; malformed selections are rejected.
+        ep["script"]["title"] = "改过的标题"
+        saved = self._json("/api/projects/demo/comic/save", "POST", {"episode_id": ep["id"], "script": ep["script"]})
+        self.assertEqual(saved["episode"]["script"]["title"], "改过的标题")
+        with self.assertRaises(AssertionError):
+            self._json("/api/projects/demo/comic/script", "POST", {"chapters": [99]})
+
+    def test_normalizers_reject_empty_or_nonsense_and_clip_durations(self):
+        with self.assertRaises(comic.ComicError):
+            comic.normalize_script({}, default_title="x", options={})
+        raw = {"shots": [{"image_prompt": "夜雾钟楼，少女仰望", "duration": 100}, {"image_prompt": "", "duration": 3}]}
+        board = comic.normalize_shots(raw, default_title="x", options={"aspect_ratio": "16:9"})
+        self.assertEqual(len(board["shots"]), 1); self.assertEqual(board["shots"][0]["duration"], 15.0)
+        self.assertEqual(board["aspect_ratio"], "16:9")
+        with self.assertRaises(comic.ComicError):
+            comic.normalize_shots({"shots": []}, default_title="x", options={})
+
+    def test_exports_include_script_before_shots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "p"; shutil.copytree(ROOT / "examples" / "mist_harbor", p)
+            ep = comic.new_episode(p, title="t", chapters=[1], options={})
+            ep["script"] = comic.normalize_script({"scenes": [{"beats": [{"type": "action", "text": "她抬头"}]}], "title": "t"}, default_title="t", options={})
+            meta = comic.write_exports(p, ep)
+            self.assertIn("script.md", meta["files"]); self.assertNotIn("storyboard.csv", meta["files"])
+            board = comic.normalize_shots({"shots": [{"image_prompt": "女孩抬头看钟楼", "duration": 3}]}, default_title="t", options={})
+            ep["storyboard"] = board; meta = comic.write_exports(p, ep)
+            self.assertIn("typetale_ai_import.md", meta["files"]); self.assertIn("typetale_ai_import.md", comic.export_files(ep))
+
+
+if __name__ == "__main__":
+    unittest.main()

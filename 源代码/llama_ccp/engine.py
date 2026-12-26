@@ -63,6 +63,7 @@ _PURPOSE_LABELS = {
     "summary": "前情摘要",
     "description": "角色描写",
     "reviewer": "独立审查",
+    "comic": "AI漫剧编导",
     "embedding": "向量嵌入（写入）",
     "memory_recall": "向量嵌入（检索）",
 }
@@ -446,6 +447,8 @@ class NovelEngine:
             return min(base, 0.25)
         if purpose == "reviewer":
             return min(base, 0.1)
+        if purpose == "comic":
+            return min(base, 0.4)
         return base
 
     def _call(

@@ -58,6 +58,7 @@ from . import concurrent as concurrent_mod
 from . import model_scan
 from . import text_import
 from . import console as console_mod
+from . import comic as comic_mod
 from .staging import appearance_markdown, project_appearance_orders
 
 STATIC_DIR = Path(__file__).resolve().parent / "web"
@@ -1655,7 +1656,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise console_mod.ConsoleError(f"未知命令：{name}。输入 help 查看可用命令。")
         except console_mod.ConsoleError as exc:
             return {"ok": False, "kind": "error", "output": ["错误：" + str(exc)], "refresh": False}
-        except (ConfigError, EngineError, LLMError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
             return {"ok": False, "kind": "error", "output": ["错误：" + str(exc)], "refresh": False}
 
     # ---- external manuscript import (v0.5.0) -------------------------------
@@ -2042,6 +2043,190 @@ class WorkbenchServer(ThreadingHTTPServer):
             "library": self.library_payload(),
         }
 
+    # ---- AI comic-drama workbench: chapters -> screenplay -> shots/prompts -> handoff pack ----
+    def _comic_guard(self, pid: str) -> None:
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        if self.active_jobs.get(pid) or self.job_queues.get(pid):
+            raise EngineError("小说章节正在生成中，等本轮完成后再生成AI漫剧")
+
+    def _comic_chapters(self, engine: NovelEngine, raw: Any) -> list[dict[str, Any]]:
+        rounds = engine.state.get("rounds") or []
+        if not rounds:
+            raise EngineError("还没有小说正文章节，请先生成或导入章节")
+        by_num = {int(r["number"]): r for r in rounds}
+        numbers: list[int] = []
+        if raw in (None, "", []):
+            numbers = [int(rounds[-1]["number"])]
+        elif isinstance(raw, list):
+            for item in raw:
+                numbers.append(int(item))
+        else:
+            text = str(raw).replace("，", ",").replace("、", ",")
+            for part in text.split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                if "-" in part:
+                    lo, hi = part.split("-", 1)
+                    numbers.extend(range(int(lo), int(hi) + 1))
+                else:
+                    numbers.append(int(part))
+        numbers = sorted(set(numbers))
+        if not numbers or len(numbers) > 5:
+            raise ConfigError("章节选择需为 1–5 个有效章节号，例如 1 或 1-2 或 1,3")
+        if any(n not in by_num for n in numbers):
+            raise ConfigError("所选章节不存在：" + "、".join(str(n) for n in numbers if n not in by_num))
+        out: list[dict[str, Any]] = []
+        for n in numbers:
+            rec = by_num[n]
+            text = str(rec.get("prose") or "")
+            if not text.strip():
+                raise ConfigError(f"第 {n} 章没有正文，不能改编写剧")
+            out.append({"number": n, "title": str(rec.get("chapter_title") or ""), "text": text})
+        return out
+
+    def _comic_json(self, engine: NovelEngine, label: str, messages: list[dict[str, str]], normalize, **kwargs) -> dict[str, Any]:
+        last = ""
+        system = messages[0]["content"]
+        base_user = messages[1]["content"]
+        for attempt in range(2):
+            user = base_user + (f"\n\n【重要修正】上一次输出有问题：{last}。请只重新输出一个合法完整的 JSON 对象。" if attempt else "")
+            raw = engine._call("comic", system, user, label=label + (f" · 第{attempt + 1}稿" if attempt else ""))
+            try:
+                parsed = normalize(comic_mod._extract_json(raw), **kwargs)
+                engine._timing_buffer = []
+                return parsed
+            except (comic_mod.ComicError, KeyError, TypeError, ValueError) as exc:
+                last = str(exc)
+                engine._timing_buffer = []
+        raise EngineError("AI漫剧编导模型连续返回了不可用的结构，未保存本阶段：" + last)
+
+    def _comic_options(self, payload: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
+        prev = dict((existing or {}).get("options") or {})
+        opts = {
+            "art_style": str(payload.get("art_style") or prev.get("art_style") or comic_mod.DEFAULT_ART_STYLE).strip()[:600],
+            "aspect_ratio": str(payload.get("aspect_ratio") or prev.get("aspect_ratio") or comic_mod.DEFAULT_ASPECT).strip()[:16],
+            "creative_brief": str(payload.get("creative_brief") if payload.get("creative_brief") is not None else prev.get("creative_brief") or "").strip()[:1500],
+        }
+        try:
+            opts["target_duration"] = max(15, min(300, int(payload.get("target_duration") or prev.get("target_duration") or 60)))
+        except (TypeError, ValueError):
+            raise ConfigError("目标时长应为15–300秒的整数")
+        return opts
+
+    def _comic_script_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        engine = self.engine(pid); project_dir = self.registry[pid]
+        eid = payload.get("episode_id")
+        existing = comic_mod.load_episode(project_dir, str(eid)) if eid else None
+        options = self._comic_options(payload, existing)
+        chapters = self._comic_chapters(engine, payload.get("chapters") if payload.get("chapters") is not None else (existing or {}).get("source", {}).get("chapters"))
+        budget = 18000; combined = []
+        for c in chapters:
+            remain = budget - sum(len(x["text"]) for x in combined)
+            if remain <= 0: break
+            combined.append({**c, "text": c["text"][:remain]})
+        opts_for_prompt = {**options, "title": str(payload.get("title") or (existing or {}).get("title") or "").strip()[:120]}
+        messages = comic_mod.script_llm_messages(engine.project, engine.characters, combined, opts_for_prompt)
+        script = self._comic_json(engine, "AI漫剧 · 生成中间剧本", messages, comic_mod.normalize_script,
+                                  default_title=opts_for_prompt["title"] or f"{engine.project.title} · AI漫剧", options=options)
+        if existing is None:
+            existing = comic_mod.new_episode(project_dir, title=opts_for_prompt["title"] or script["title"], chapters=[c["number"] for c in chapters], options=options)
+        existing["options"] = options; existing["source"] = {"project_id": pid, "chapters": [c["number"] for c in chapters]}
+        existing["title"] = opts_for_prompt["title"] or script["title"]
+        existing["script"] = script; existing["storyboard"] = None; existing["exports"] = {}; existing["status"] = "script"; existing["review"] = {}
+        comic_mod.save_episode(project_dir, existing)
+        meta = comic_mod.write_exports(project_dir, existing)
+        return {"ok": True, "episode": existing, "episodes": comic_mod.list_episodes(project_dir), "export": meta}
+
+    def _comic_storyboard_locked(self, pid: str, payload: dict[str, Any], *, auto_handoff: bool = True) -> dict[str, Any]:
+        engine = self.engine(pid); project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep or not ep.get("script"):
+            raise ConfigError("还没有可用的中间剧本，请先生成剧本")
+        messages = comic_mod.shots_llm_messages(engine.project, ep)
+        board = self._comic_json(engine, "AI漫剧 · 拆解分镜并生成抽图提示词", messages, comic_mod.normalize_shots,
+                                 default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+        ep["storyboard"] = board; ep["status"] = "storyboard"
+        comic_mod.save_episode(project_dir, ep)
+        meta = comic_mod.write_exports(project_dir, ep)
+        if auto_handoff:
+            target = str(payload.get("handoff_dir") or "").strip()
+            dst = Path(target).expanduser() if target else project_dir / comic_mod.COMIC_DIR / "inbox"
+            if not dst.is_absolute():
+                dst = project_dir / dst
+            try:
+                comic_mod.copy_export_to_handoff(project_dir, ep, dst)
+            except OSError as exc:
+                raise comic_mod.ComicError(f"写入交接目录失败：{exc}") from exc
+        return {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir), "export": meta}
+
+    def comic_state(self, pid: str) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir)
+        result: dict[str, Any] = {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir), "handoff_dir": str(project_dir / comic_mod.COMIC_DIR / "inbox")}
+        if ep:
+            result["script_markdown"] = comic_mod.script_markdown(ep) if ep.get("script") else ""
+            result["storyboard_markdown"] = comic_mod.storyboard_markdown(ep) if ep.get("storyboard") else ""
+            result["prompts"] = comic_mod.prompt_lines(ep) if ep.get("storyboard") else []
+            result["export_files"] = comic_mod.export_files(ep)
+        return result
+
+    def _comic_run_locked(self, pid: str, action, payload: dict[str, Any], **kwargs):
+        self._comic_guard(pid)
+        lock = self.project_locks[pid]
+        if not lock.acquire(blocking=False): raise EngineError("该项目正在生成小说章节或另一项任务，请稍候")
+        try: return action(pid, payload, **kwargs)
+        finally: lock.release()
+
+    def comic_generate_script(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_script_locked, payload)
+
+    def comic_generate_storyboard(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_storyboard_locked, payload)
+
+    def comic_pipeline(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self._comic_guard(pid)
+        lock = self.project_locks[pid]
+        if not lock.acquire(blocking=False): raise EngineError("该项目正在生成小说章节或另一项任务，请稍候")
+        try:
+            script_res = self._comic_script_locked(pid, payload)
+            eid = script_res["episode"]["id"]
+            return self._comic_storyboard_locked(pid, {"episode_id": eid, "handoff_dir": payload.get("handoff_dir")})
+        finally: lock.release()
+
+    def comic_export(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        eid = payload.get("episode_id")
+        ep = comic_mod.load_episode(project_dir, str(eid)) if eid else comic_mod.load_episode(project_dir)
+        if not ep: raise ConfigError("还没有AI漫剧剧集")
+        meta = comic_mod.write_exports(project_dir, ep)
+        target = str(payload.get("handoff_dir") or "").strip()
+        handoff = None
+        if target or ep.get("storyboard"):
+            try:
+                dst = Path(target).expanduser() if target else project_dir / comic_mod.COMIC_DIR / "inbox"
+                if not dst.is_absolute(): dst = project_dir / dst
+                handoff = comic_mod.copy_export_to_handoff(project_dir, ep, dst)
+            except OSError as exc:
+                raise comic_mod.ComicError(f"写入导入目录失败：{exc}") from exc
+        return {"ok": True, "episode": ep, "export": meta, "handoff": handoff}
+
+    def comic_save(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        ep = comic_mod.load_episode(self.registry[pid], str(payload.get("episode_id") or ""))
+        if not ep: raise ConfigError("还没有AI漫剧剧集")
+        script = payload.get("script"); board = payload.get("storyboard")
+        if script is not None: ep["script"] = comic_mod.normalize_script(script, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+        if board is not None:
+            if not ep.get("script"): raise ConfigError("请先生成剧本，再保存分镜")
+            ep["storyboard"] = comic_mod.normalize_shots(board, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+        ep["status"] = "storyboard" if ep.get("storyboard") else "script" if ep.get("script") else "draft"
+        comic_mod.save_episode(self.registry[pid], ep)
+        return {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(self.registry[pid])}
+
     def models_payload(self, pid: str) -> dict[str, Any]:
         engine = self.engine(pid)
         settings = engine.settings
@@ -2059,6 +2244,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 "relations": routing.get("relations", "primary"),
                 "inspector": routing.get("inspector", "primary"),
                 "reviewer": routing.get("reviewer", "auto"),
+                "comic": routing.get("comic", "primary"),
                 "actors": routing.get("actors") or {},
             },
             "purposes": [
@@ -2070,6 +2256,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 {"id": "description", "label": "角色描写", "hint": "生成 characters.md 角色速写"},
                 {"id": "inspector", "label": "3DGS 检查模型", "hint": "审查地形摘要与 3DGS 几何证据是否一致"},
                 {"id": "reviewer", "label": "独立审查模型", "hint": "独立验收演员表演与旁白正文，未通过会退回重写（auto 自动避开被审查环节的模型）"},
+                {"id": "comic", "label": "AI漫剧编导", "hint": "把小说章节改写成中间剧本、拆成分镜并写抽图提示词；建议用长上下文/云端强模型"},
             ],
             "characters": [{"name": character.name, "role": character.role} for character in engine.characters],
             "primary": {
@@ -2278,7 +2465,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             if not isinstance(incoming_routing, dict):
                 raise ConfigError("routing 应该是 JSON 对象")
             current_routing = dict(raw.get("routing") or {})
-            for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector", "reviewer"):
+            for purpose in ("director", "actor", "narrator", "description", "summary", "relations", "inspector", "reviewer", "comic"):
                 if purpose in incoming_routing:
                     value = incoming_routing[purpose]
                     current_routing[purpose] = str(value) if value not in (None, "") else "primary"
@@ -3664,6 +3851,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.shorthand_payload(pid))
                 if pid is not None and pid in self.server.registry and rest == ["generation"]:
                     return self._send_json(200, self.server.generation_state(pid))
+                if pid is not None and pid in self.server.registry and rest == ["comic"]:
+                    return self._send_json(200, self.server.comic_state(pid))
                 if pid is not None and pid in self.server.registry and len(rest) >= 2 and rest[0] == "terrain":
                     try:
                         chapter = int(rest[1])
@@ -3745,7 +3934,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         return self._send_error_json(404, "任务不存在")
                     return self._send_json(200, {"id": job.id, "done": job.done, "events": len(job.events)})
             return self._send_error_json(404, "未找到：" + path)
-        except (ConfigError, EngineError, LLMError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")
@@ -3815,6 +4004,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         "events_url": f"/api/jobs/{job.id}/events",
                         "message": "已排队：当前生成结束后自动开始" if job.queued else "已开始生成",
                     })
+                if rest == ["comic", "script"]:
+                    return self._send_json(200, self.server.comic_generate_script(pid, payload))
+                if rest == ["comic", "storyboard"]:
+                    return self._send_json(200, self.server.comic_generate_storyboard(pid, payload))
+                if rest == ["comic", "pipeline"]:
+                    return self._send_json(200, self.server.comic_pipeline(pid, payload))
+                if rest == ["comic", "export"]:
+                    return self._send_json(200, self.server.comic_export(pid, payload))
+                if rest == ["comic", "save"]:
+                    return self._send_json(200, self.server.comic_save(pid, payload))
                 if rest == ["relations", "parse-matrix"]:
                     return self._send_json(200, self.server.parse_relation_matrix_payload(pid, payload))
                 if len(rest) == 3 and rest[0] == "terrain" and rest[2] == "roll":
@@ -3866,7 +4065,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.shorthand_auto_bindings(pid))
                 return self._send_error_json(404, "未知接口")
             return self._send_error_json(404, "未知接口")
-        except (ConfigError, EngineError, LLMError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")
@@ -3899,7 +4098,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.save_chapter(pid, number, payload.get("prose")))
                 return self._send_error_json(404, "未知接口")
             return self._send_error_json(404, "未知接口")
-        except (ConfigError, EngineError, LLMError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")

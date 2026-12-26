@@ -578,3 +578,28 @@ button.status-item:hover { background: #2a2d2e; }
 .independent-review-row { padding: 9px 11px; border: 1px solid rgba(126, 161, 191, .22); border-radius: 6px; background: rgba(255,255,255,.025); font-size: 12px; }
 .independent-review-row .meta-chip { margin-left: 6px; color: #9cc8e8; font-size: 11px; }
 .independent-review-details summary { color: #9ecbdd; }
+/* AI comic-drama workbench */
+.comic-pane { max-width: 1180px; }
+.comic-steps { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0 14px; color:#9fc5da; font-size:12px; }
+.comic-steps span { padding:3px 9px; border:1px solid rgba(88,166,255,.28); border-radius:12px; background:rgba(31,111,235,.08); }
+.comic-steps i { color:#57788d; font-style:normal; }
+.comic-form-grid { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap:10px 14px; }
+.comic-form-grid label { display:flex; flex-direction:column; gap:4px; }
+.comic-form-grid .comic-wide { grid-column:1/-1; }
+.comic-actions, .comic-export-bar { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.comic-export-bar { padding:8px 0 4px; }
+.comic-primary { background:#0e639c; border-color:#1c8fd8; color:#f3fbff; }
+.comic-meta { display:flex; gap:12px; align-items:center; margin:14px 0 6px; font-size:12px; color:#9fb4c6; }
+.comic-md { margin:8px 0 0; padding:14px; border:1px solid rgba(126,161,191,.2); border-radius:7px; background:rgba(0,0,0,.22); color:#d5e3ef; font:12.5px/1.75 Consolas,"Microsoft YaHei UI",monospace; white-space:pre-wrap; word-break:break-word; max-height:560px; overflow:auto; }
+.comic-board { margin-top:18px; }
+.comic-board-head h3 { margin:0; font-size:15px; }
+.comic-shot-card { margin:9px 0; padding:11px 13px; border:1px solid rgba(126,161,191,.22); border-radius:8px; background:rgba(255,255,255,.025); display:flex; flex-direction:column; gap:5px; }
+.comic-shot-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.comic-shot-action { color:#dce7f2; font-size:13px; }
+.comic-shot-line { color:#f0d9a8; font-size:12.5px; }
+.comic-prompt { display:flex; align-items:flex-start; gap:10px; padding:8px 10px; border-radius:6px; background:rgba(78,201,176,.06); border:1px solid rgba(78,201,176,.2); margin-top:4px; }
+.comic-prompt > span { flex:none; color:#7ddac4; font-size:11.5px; padding-top:3px; }
+.comic-prompt > p { flex:1; margin:0; color:#cde3d9; font-size:12px; line-height:1.65; white-space:pre-wrap; }
+.comic-handoff { margin:16px 0; padding:12px 14px; border:1px solid rgba(240,217,168,.3); border-radius:8px; background:rgba(218,165,32,.07); font-size:12px; }
+.comic-handoff code { display:block; margin:5px 0; word-break:break-all; color:#ffe7ae; }
+.comic-error { margin-bottom:8px; }
