@@ -2090,9 +2090,18 @@ class WorkbenchServer(ThreadingHTTPServer):
         last = ""
         system = messages[0]["content"]
         base_user = messages[1]["content"]
-        for attempt in range(2):
+        attempts = 4 if label.startswith("AI漫剧") else 2
+        for attempt in range(attempts):
             user = base_user + (f"\n\n【重要修正】上一次输出有问题：{last}。请只重新输出一个合法完整的 JSON 对象。" if attempt else "")
-            raw = engine._call("comic", system, user, label=label + (f" · 第{attempt + 1}稿" if attempt else ""))
+            try:
+                raw = engine._call("comic", system, user, label=label + (f" · 第{attempt + 1}稿" if attempt else ""))
+            except LLMError as exc:
+                last = str(exc)
+                engine._timing_buffer = []
+                if attempt < attempts - 1:
+                    time.sleep(min(4.0, 1.0 * (attempt + 1)))
+                    continue
+                break
             try:
                 parsed = normalize(comic_mod._extract_json(raw), **kwargs)
                 engine._timing_buffer = []
@@ -2100,7 +2109,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             except (comic_mod.ComicError, KeyError, TypeError, ValueError) as exc:
                 last = str(exc)
                 engine._timing_buffer = []
-        raise EngineError("AI漫剧编导模型连续返回了不可用的结构，未保存本阶段：" + last)
+        raise EngineError(f"AI漫剧编导模型连续 {attempts} 次没有返回可用结构，未保存本阶段：" + last)
 
     def _comic_options(self, payload: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
         prev = dict((existing or {}).get("options") or {})
@@ -2144,9 +2153,35 @@ class WorkbenchServer(ThreadingHTTPServer):
         ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
         if not ep or not ep.get("script"):
             raise ConfigError("还没有可用的中间剧本，请先生成剧本")
-        messages = comic_mod.shots_llm_messages(engine.project, ep)
-        board = self._comic_json(engine, "AI漫剧 · 拆解分镜并生成抽图提示词", messages, comic_mod.normalize_shots,
-                                 default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+        batches = comic_mod.storyboard_scene_batches(ep)
+        if not batches:
+            raise ConfigError("剧本里没有可拆解的场景")
+        shots: list[dict[str, Any]] = []
+        board: dict[str, Any] = {}
+        for index, batch in enumerate(batches, 1):
+            ids = "、".join(str(s.get("id") or "") for s in batch)
+            messages = comic_mod.shots_llm_messages(engine.project, ep, scene_batch=batch, shot_start=len(shots) + 1)
+            try:
+                part = self._comic_json(
+                    engine, f"AI漫剧 · 分镜提示词 {index}/{len(batches)}（{ids}）", messages,
+                    comic_mod.normalize_shots, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {},
+                )
+            except EngineError as exc:
+                raise EngineError(f"分镜第 {index}/{len(batches)} 批（场景 {ids}）失败：{exc}") from exc
+            allowed = {str(s.get("id") or "") for s in batch}
+            for shot in part.get("shots") or []:
+                shot["id"] = f"SH{len(shots) + 1:03d}"
+                if str(shot.get("scene_id") or "") not in allowed:
+                    shot["scene_id"] = str(batch[0].get("id") or "")
+                shots.append(shot)
+            if not board:
+                board = {"title": part.get("title"), "art_style": part.get("art_style"), "aspect_ratio": part.get("aspect_ratio"), "negative_prompt": part.get("negative_prompt")}
+            ep["storyboard_progress"] = {"shots": copy.deepcopy(shots), "batches_done": index, "batches_total": len(batches), "percent": round(100 * index / len(batches))}
+            comic_mod.save_episode(project_dir, ep)
+            self._runtime_emit(f"AI漫剧分镜：第 {index}/{len(batches)} 批已完成（累计 {len(shots)} 镜）")
+        comic_mod.fit_durations_to_target(shots, int((ep.get("options") or {}).get("target_duration") or 0))
+        board = {**board, "shots": shots, "total_duration": round(sum(float(s.get("duration") or 0) for s in shots), 1), "generated_at": comic_mod._now(), "batches": len(batches)}
+        ep.pop("storyboard_progress", None)
         ep["storyboard"] = board; ep["status"] = "storyboard"
         comic_mod.save_episode(project_dir, ep)
         meta = comic_mod.write_exports(project_dir, ep)

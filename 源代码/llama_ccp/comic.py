@@ -219,6 +219,46 @@ def normalize_shots(obj: dict[str, Any], *, default_title: str, options: dict[st
     }
 
 
+def fit_durations_to_target(shots: list[dict[str, Any]], target_seconds: int) -> None:
+    """Proportionally fit per-shot durations to the requested film length.
+
+    LLMs often ignore the global duration while writing small per-scene batches.
+    Keep each shot within 1–15s, round to 0.1s, and distribute rounding residual
+    so the final sum matches the target when feasible.
+    """
+    target = round(float(target_seconds), 1)
+    if target <= 0 or not shots:
+        return
+    raw = sum(max(0.1, float(s.get("duration") or 3)) for s in shots)
+    if raw <= 0 or abs(raw - target) <= max(0.5, target * 0.03):
+        return
+    scale = target / raw
+    for shot in shots:
+        shot["duration"] = round(max(1.0, min(15.0, float(shot.get("duration") or 3) * scale)), 1)
+    diff = round(target - sum(float(s["duration"]) for s in shots), 1)
+    if diff > 0:
+        # Add leftover tenths one by one to shots that still have room.
+        guard = 0
+        while diff >= 0.1 and guard < 10000:
+            changed = False
+            for shot in shots:
+                if diff < 0.1: break
+                if shot["duration"] + 0.1 <= 15.0:
+                    shot["duration"] = round(shot["duration"] + 0.1, 1); diff = round(diff - 0.1, 1); changed = True
+            if not changed: break
+            guard += 1
+    elif diff < 0:
+        guard = 0
+        while diff <= -0.1 and guard < 10000:
+            changed = False
+            for shot in shots:
+                if diff > -0.1: break
+                if shot["duration"] - 0.1 >= 1.0:
+                    shot["duration"] = round(shot["duration"] - 0.1, 1); diff = round(diff + 0.1, 1); changed = True
+            if not changed: break
+            guard += 1
+
+
 def script_llm_messages(project: Any, characters: list[Any], chapters: list[dict[str, Any]], options: dict[str, Any]) -> list[dict[str, str]]:
     source = "\n\n".join(f"【第 {c['number']} 章 {c.get('title','')}】\n{c['text']}" for c in chapters)
     chars = "\n".join(
@@ -252,7 +292,28 @@ def script_llm_messages(project: Any, characters: list[Any], chapters: list[dict
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def shots_llm_messages(project: Any, episode: dict[str, Any]) -> list[dict[str, str]]:
+def storyboard_scene_batches(episode: dict[str, Any], *, max_beats: int = 8) -> list[list[dict[str, Any]]]:
+    """Split screenplay into small consecutive scene batches for bounded JSON output."""
+    scenes = list((episode.get("script") or {}).get("scenes") or [])
+    batches: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    beats = 0
+    for scene in scenes:
+        count = len(scene.get("beats") or [])
+        if current and beats + count > max_beats:
+            batches.append(current)
+            current, beats = [], 0
+        current.append(scene)
+        beats += count
+        if beats >= max_beats:
+            batches.append(current)
+            current, beats = [], 0
+    if current:
+        batches.append(current)
+    return batches
+
+
+def shots_llm_messages(project: Any, episode: dict[str, Any], *, scene_batch: list[dict[str, Any]] | None = None, shot_start: int = 1) -> list[dict[str, str]]:
     script = episode["script"]; opts = episode["options"]
     system = (
         "你是 AI 漫剧的镜头导演和 AI 绘图提示词工程师。把已定稿的中间剧本拆成可直接制作的镜头脚本。"
@@ -260,15 +321,24 @@ def shots_llm_messages(project: Any, episode: dict[str, Any]) -> list[dict[str, 
         "每镜 image_prompt 必须是适用于即梦/豆包/TypeTale 等中文 AI 画图工具的中文提示词，包含角色外观锚点、动作、景别构图、场景、光线、画风与画幅，避免文字和水印。"
         "角色外观和服装必须来自剧本人物设定并在各镜保持一致；不要出现未被剧本安排的额外人物或道具。"
     )
+    script_batch = dict(script)
+    if scene_batch is not None:
+        script_batch["scenes"] = scene_batch
+        beats = sum(len(s.get("beats") or []) for s in scene_batch)
+        shot_hint = max(3, min(9, round(beats * 0.75)))
+        batch_line = f"本批只拆解以下 {len(scene_batch)} 场（{beats} 个节拍），请生成约 {shot_hint} 个镜头（±1）；只输出属于这些场的镜头。\n"
+    else:
+        shot_hint = max(6, min(36, round(sum(len(s.get("beats") or []) for s in script_batch.get("scenes") or []) * 0.75)))
+        batch_line = f"请生成约 {shot_hint} 个镜头；只输出属于以下剧本的镜头。\n"
     user = f"""作品：{project.title}
 画风：{opts.get('art_style')}
 画幅：{opts.get('aspect_ratio')}
 目标总时长：{opts.get('target_duration')} 秒
 
 【定稿中间剧本】（只能依据它拆镜）
-{json.dumps(script, ensure_ascii=False)}
+{json.dumps(script_batch, ensure_ascii=False)}
 
-请输出约 20-40 个镜头（可按目标时长调整），JSON 结构：
+{batch_line}总镜头号从 SH{shot_start:03d} 开始连续编号。JSON 结构：
 {{
  "title":"本集标题", "art_style":"统一画风描述", "aspect_ratio":"{opts.get('aspect_ratio')}",
  "negative_prompt":"统一负面词",

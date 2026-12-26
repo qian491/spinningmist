@@ -58,7 +58,7 @@ class ComicPipelineTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in ep["script"]["scenes"]], ["S01"])
         self.assertEqual(ep["script"]["scenes"][0]["beats"][1]["type"], "dialogue")
         self.assertEqual(len(ep["storyboard"]["shots"]), 2)
-        self.assertEqual(ep["storyboard"]["total_duration"], 5.5)
+        self.assertEqual(ep["storyboard"]["total_duration"], 30.0)
         self.assertIn("黑发少女", ep["storyboard"]["shots"][0]["image_prompt"])
         self.assertTrue(ep["storyboard"]["shots"][0]["negative_prompt"])
         # 导出文件写入稳定交接目录
@@ -115,6 +115,19 @@ class ComicPipelineTests(unittest.TestCase):
         self.assertEqual(board["aspect_ratio"], "16:9")
         with self.assertRaises(comic.ComicError):
             comic.normalize_shots({"shots": []}, default_title="x", options={})
+
+    def test_scene_batches_are_bounded_and_durations_fit_target(self):
+        ep = {"script": {"scenes": [
+            {"id": "S01", "beats": [{"type": "action", "text": str(i)} for i in range(3)]},
+            {"id": "S02", "beats": [{"type": "action", "text": str(i)} for i in range(3)]},
+            {"id": "S03", "beats": [{"type": "action", "text": str(i)} for i in range(3)]},
+        ]}}
+        batches = comic.storyboard_scene_batches(ep, max_beats=6)
+        self.assertEqual([[s["id"] for s in b] for b in batches], [["S01", "S02"], ["S03"]])
+        shots = [{"duration": 5.0} for _ in range(20)]
+        comic.fit_durations_to_target(shots, 60)
+        self.assertAlmostEqual(sum(s["duration"] for s in shots), 60.0, places=1)
+        self.assertTrue(all(1.0 <= s["duration"] <= 15.0 for s in shots))
 
     def test_exports_include_script_before_shots(self):
         with tempfile.TemporaryDirectory() as tmp:

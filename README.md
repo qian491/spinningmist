@@ -2,11 +2,11 @@
 
 **本地多角色随机推进小说工作台** · Windows ARM64 · Electron + Python + 多模型
 
-你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.7.0**。
+你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.7.1**。
 
 > 这个仓库是发布目录：`README.md` 只留在根目录，源码在 `源代码/`，安装包在 `安装包/`，使用与构建文档在 `docs/`。源码目录不再混入 README、私人作品、模型权重或运行日志。
 
-## v0.7.0 更新重点
+## v0.7.1 更新重点
 
 - **上下文按在场角色裁剪**：导演仍拿紧凑全名册用于选角；演员、旁白、审查模型只获得**本轮在场角色**的速记块（关系只保留同场对，锚点只留同场）。当前《幻想乡梦隙录》实测该块从全量 6,445 字符降到 238 字符（-96.3%），审查提示也复用同一块，去掉重复的完整关系描述与大段角色卡原文。
 - **独立审查模型（reviewer）**：新增独立路由与 JSON 验收关卡。每位演员输出后，审查模型核对导演走向、事件/结局、同场名单、角色设定与前文，判断是否跑题、替别人说话/行动、让名单外角色入场、出戏、泄密或违背连续性；旁白成稿后也会再审一次。未通过会带着具体违规引用和修改意见退回重写（默认重试 1 次）；仍不通过则本轮不提交。章节记录保存 `independent_review` 审核结果，模型中心可单独指定审查模型。
@@ -20,7 +20,7 @@
 ## 功能
 
 
-## AI漫剧工坊（v0.7.0）
+## AI漫剧工坊（v0.7.1）
 
 - 从小说章节一键生成**中间剧本**（场/节拍/动作/台词/旁白/音效/人物定妆），可单独导出 `script.md`、`script.json`，可回存修改。
 - 依据定稿剧本自动生成 20–40 镜分镜表和**适用于即梦 / 豆包 / TypeTale 的中文抽图提示词**：每镜含景别、运镜、时长、角色、动作、台词、旁白、音效、image_prompt、negative_prompt。
@@ -55,11 +55,11 @@
 │  ├─ desktop/                       Electron 主进程、启动画面、图标
 │  ├─ installer/                     Inno Setup 6 安装脚本
 │  ├─ tools/                         模型下载、mock 模型服务等
-│  ├─ tests/                         136 项 unittest
+│  ├─ tests/                         137 项 unittest
 │  ├─ templates/、examples/           空白模板与示例
 │  └─ engine/cpu/                    随附的 llama.cpp CPU 推理引擎
 └─ 安装包/
-   ├─ SpinningMist-Setup-0.7.0.exe   最新安装包（Windows ARM64，约 140.4 MiB）
+   ├─ SpinningMist-Setup-0.7.1.exe   最新安装包（Windows ARM64，约 140.4 MiB）
    └─ SHA256SUMS.txt                 安装包校验值
 ```
 
@@ -67,14 +67,14 @@
 
 ## 安装包
 
-- 文件：`安装包/SpinningMist-Setup-0.7.0.exe`
+- 文件：`安装包/SpinningMist-Setup-0.7.1.exe`
 - 平台：**Windows ARM64**（普通 Intel/AMD 的 x64 Windows 需要另行构建 x64 版）
-- 大小：147,286,428 字节
-- SHA-256：`204b660610f553d05bd9710586bed53b0a06b3de0a4b85be893cb5222e34738b`
-- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.7.0.exe' -Algorithm SHA256`
+- 大小：147,290,682 字节
+- SHA-256：`698368a7b75cfb7cd28055f2e039dfae1d0ed73f31ad222b21471c5787aeb91b`
+- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.7.1.exe' -Algorithm SHA256`
 - 安装：双击后按提示完成；当前安装程序未做商业代码签名，Windows SmartScreen 可能提示，选择“更多信息 → 仍要运行”。
 - 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`；升级/卸载不会删除 `backend\projects` 中的作品数据。
-- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.7.0>
+- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.7.1>
 
 安装包不含大型 GGUF、私人项目或 API Key。它已带本地推理引擎，新电脑可以：
 
@@ -100,7 +100,7 @@ python -X utf8 novel.py --help
 python -X utf8 -m unittest discover -s tests
 ```
 
-当前测试 **136 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
+当前测试 **137 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
 
 ## 关于本地模型与云端 API
 
@@ -112,4 +112,4 @@ python -X utf8 -m unittest discover -s tests
 ## GitHub
 
 - 仓库：<https://github.com/qian491/spinningmist>
-- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.7.0>
+- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.7.1>
