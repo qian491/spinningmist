@@ -141,19 +141,24 @@
 
   <div id="workbench">
     <nav id="activitybar" aria-label="活动栏">
-      <button type="button" class="activity-btn active" data-view="explorer" title="资源管理器 (Ctrl+Shift+E)" aria-label="资源管理器"><svg class="icon"><use href="#i-files"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="write" title="创作控制 (Ctrl+Shift+G)" aria-label="创作控制"><svg class="icon"><use href="#i-edit"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="library" title="项目库" aria-label="项目库"><svg class="icon"><use href="#i-grid"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="search" title="搜索 (Ctrl+Shift+F)" aria-label="搜索"><svg class="icon"><use href="#i-search"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="models" title="模型中心：云端 API、角色分工、生成/嵌入模型下载" aria-label="模型中心"><svg class="icon"><use href="#i-cpu"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="terrain" title="地形 3DGS：骰子 + 上章文本生成的可能地形" aria-label="地形 3DGS"><svg class="icon"><use href="#i-terrain"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="shorthand" title="人物速记：首字母代号、关系表、AR(1)、地形锚点" aria-label="人物速记"><svg class="icon"><use href="#i-hash"></use></svg><span class="activity-indicator"></span></button>
-      <div class="activity-gap"></div>
-      <button type="button" class="activity-btn" data-view="relations" title="多人关系数值图" aria-label="关系图"><svg class="icon"><use href="#i-network"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="memory" title="长期记忆向量库" aria-label="长期记忆"><svg class="icon"><use href="#i-db"></use></svg><span class="activity-indicator"></span></button>
-      <button type="button" class="activity-btn" data-view="timing" title="时间花费" aria-label="时间花费"><svg class="icon"><use href="#i-clock"></use></svg><span class="activity-indicator"></span></button>
-      <div class="activity-bottom">
-        <button type="button" class="activity-btn" data-view="settings" title="设定与文件" aria-label="设定"><svg class="icon"><use href="#i-settings"></use></svg><span class="activity-indicator"></span></button>
+      <button type="button" class="activity-btn active" data-view="explorer" title="项目与设定 (Ctrl+Shift+E)" aria-label="资源管理器"><svg class="icon"><use href="#i-files"></use></svg><span class="activity-indicator"></span></button>
+      <button type="button" class="activity-btn" data-view="write" title="续写控制 (Ctrl+Shift+G)" aria-label="创作控制"><svg class="icon"><use href="#i-edit"></use></svg><span class="activity-indicator"></span></button>
+      <button type="button" class="activity-btn" id="activity-comic" data-view="comic" title="文本批量生图：剧本 → 分镜 → 生图 → 成片交接" aria-label="文本批量生图"><svg class="icon"><use href="#i-book"></use></svg><span class="activity-indicator"></span></button>
+      <button type="button" class="activity-btn" id="activity-gallery" data-view="gallery" title="图库 · 配音：按分镜排列图片时间轴，角色配音合成" aria-label="图库与配音"><svg class="icon"><use href="#i-folder"></use></svg><span class="activity-indicator"></span></button>
+      <button type="button" class="activity-btn" id="activity-more" title="更多工具：项目库、搜索、模型、记忆、设置…" aria-label="更多工具"><svg class="icon"><use href="#i-ellipsis"></use></svg><span class="activity-indicator"></span></button>
+      <div id="more-tools-menu" class="more-tools hidden" role="menu" aria-label="更多工具">
+        <div class="more-tools-title">项目与资料</div>
+        <button type="button" class="more-tool-btn" data-view="library" role="menuitem" title="项目库"><svg class="icon"><use href="#i-grid"></use></svg><span>项目库</span></button>
+        <button type="button" class="more-tool-btn" data-view="search" role="menuitem" title="搜索 (Ctrl+Shift+F)"><svg class="icon"><use href="#i-search"></use></svg><span>全文搜索</span></button>
+        <button type="button" class="more-tool-btn" data-view="models" role="menuitem" title="模型中心"><svg class="icon"><use href="#i-cpu"></use></svg><span>模型中心</span></button>
+        <div class="more-tools-title">关系与记忆</div>
+        <button type="button" class="more-tool-btn" data-view="relations" role="menuitem"><svg class="icon"><use href="#i-network"></use></svg><span>关系图</span></button>
+        <button type="button" class="more-tool-btn" data-view="memory" role="menuitem"><svg class="icon"><use href="#i-db"></use></svg><span>长期记忆</span></button>
+        <button type="button" class="more-tool-btn" data-view="shorthand" role="menuitem"><svg class="icon"><use href="#i-hash"></use></svg><span>人物速记</span></button>
+        <button type="button" class="more-tool-btn" data-view="terrain" role="menuitem"><svg class="icon"><use href="#i-terrain"></use></svg><span>地形 3DGS</span></button>
+        <div class="more-tools-title">其他</div>
+        <button type="button" class="more-tool-btn" data-view="timing" role="menuitem"><svg class="icon"><use href="#i-clock"></use></svg><span>时间花费</span></button>
+        <button type="button" class="more-tool-btn" data-view="settings" role="menuitem"><svg class="icon"><use href="#i-settings"></use></svg><span>设定与文件</span></button>
       </div>
     </nav>
 
@@ -256,6 +261,8 @@
   </div>
 
   <div id="toast-container"></div>
+  <script src="/ide/comic-ui.js"></script>
+  <script src="/ide/gallery-ui.js"></script>
   <script src="/ide/app.js"></script>
 </body>
 </html>

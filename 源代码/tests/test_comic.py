@@ -62,7 +62,10 @@ class ComicPipelineTests(unittest.TestCase):
         self.assertIn("黑发少女", ep["storyboard"]["shots"][0]["image_prompt"])
         self.assertTrue(ep["storyboard"]["shots"][0]["negative_prompt"])
         # 导出文件写入稳定交接目录
-        handoff = Path(ep["exports"]["handoff_dir"])
+        self.assertEqual(ep["exports"]["handoff_dir"], "comic/inbox")
+        self.assertEqual(ep["exports"]["dir"], "comic/episodes/ep-001/exports")
+        state = self._json("/api/projects/demo/comic")
+        handoff = Path(state["handoff_dir"])
         self.assertTrue((handoff / "script.md").is_file())
         self.assertTrue((handoff / "storyboard.csv").is_file())
         self.assertTrue((handoff / "typetale_ai_import.md").is_file())
@@ -76,7 +79,6 @@ class ComicPipelineTests(unittest.TestCase):
         self.assertEqual(package["format"], "spinning-mist-ai-comic-v1")
         self.assertEqual(len(package["episode"]["storyboard"]["shots"]), 2)
         self.assertEqual((self.project / "novel.md").read_text(encoding="utf-8"), before)
-        state = self._json("/api/projects/demo/comic")
         self.assertIn("中间剧本", state["script_markdown"])
         self.assertIn("SH001", state["storyboard_markdown"])
         self.assertEqual(len(state["prompts"]), 2)
@@ -84,6 +86,20 @@ class ComicPipelineTests(unittest.TestCase):
         models = self._json("/api/projects/demo/models")
         self.assertIn("comic", [p["id"] for p in models["purposes"]])
         self.assertEqual(models["routing"]["comic"], "primary")
+
+        # Copying the project to another machine/path must not keep old absolute paths.
+        moved = self.root / "other-machine" / "projects" / "demo"
+        shutil.copytree(self.project, moved)
+        moved_ep = comic.load_episode(moved)
+        exports_dir, moved_handoff, fallback = comic.resolve_export_paths(moved, moved_ep)
+        self.assertEqual(exports_dir, (moved / "comic" / "episodes" / "ep-001" / "exports").resolve())
+        self.assertEqual(moved_handoff, (moved / "comic" / "inbox").resolve())
+        self.assertFalse(fallback)
+        # Legacy metadata containing an old machine's absolute path also falls back safely.
+        moved_ep["exports"]["handoff_dir"] = r"Z:\OldMachine\nowhere\inbox"
+        _, fallback_dir, was_fallback = comic.resolve_export_paths(moved, moved_ep)
+        self.assertTrue(was_fallback)
+        self.assertEqual(fallback_dir, (moved / "comic" / "inbox").resolve())
 
     def test_script_only_can_export_but_storyboard_requires_script(self):
         self._make_chapter()

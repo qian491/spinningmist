@@ -101,7 +101,8 @@ const IDE = {
   localModels: { data: null, loading: false, error: "", busy: null },
   terrain: { data: null, loading: false, error: "", target: null, yaw: 0.65, pitch: 0.32, inspection: null, inspecting: false, inspectMode: "text", realigning: false },
   shorthand: { data: null, loading: false, error: "", notationText: "", eventsText: "", busy: false },
-  comic: { data: null, loading: false, busy: false, error: "", chapters: "", artStyle: "日系动画电影感，清透光影，精致线条，统一角色设定，电影构图", aspect: "9:16", duration: 60, brief: "", handoffDir: "" },
+  comic: { data: null, loading: false, busy: false, error: "", chapters: "", artStyle: "日系动画电影感，清透光影，精致线条，统一角色设定，电影构图", aspect: "9:16", duration: 60, brief: "", handoffDir: "", imagePlan: null, imageBusy: false, timeValue: 20, budget: 0, maxWait: 0 },
+  gallery: { selectedShotId: null, scrollLeft: 0, dubbingBusy: false, error: "", voiceOverrides: {}, includeNarration: true, forceVoice: false, viewMode: "clean", jianyingBusy: false, jianyingResult: null },
 };
 
 async function api(path, options = {}) {
@@ -503,7 +504,8 @@ function addSpecialTab(kind, activate = true) {
     models: { title: "模型中心", icon: "cpu", iconCls: "icon-models" },
     terrain: { title: "地形 3DGS", icon: "terrain", iconCls: "icon-terrain" },
     shorthand: { title: "人物速记", icon: "hash", iconCls: "icon-shorthand" },
-    comic: { title: "AI漫剧工坊", icon: "terrain", iconCls: "icon-terrain" },
+    comic: { title: "文本批量生图", icon: "terrain", iconCls: "icon-terrain" },
+    gallery: { title: "图库 · 配音", icon: "folder", iconCls: "icon-book" },
   }[kind];
   let tab = IDE.tabs.find((item) => item.id === kind);
   if (!tab) {
@@ -624,7 +626,8 @@ function renderBreadcrumbs(tab) {
   else if (tab.kind === "models") add("模型中心", "cpu");
   else if (tab.kind === "terrain") add("地形 3DGS", "terrain");
   else if (tab.kind === "shorthand") add("人物速记", "hash");
-  else if (tab.kind === "comic") add("AI漫剧工坊", "terrain");
+  else if (tab.kind === "comic") add("文本批量生图", "terrain");
+  else if (tab.kind === "gallery") add("图库 · 时间轴与配音", "folder");
 }
 
 function renderActiveEditor() {
@@ -661,6 +664,10 @@ function renderActiveEditor() {
   }
   else if (tab.kind === "comic") {
     pane = buildComicPane();
+    if (!IDE.comic.data && !IDE.comic.loading) ensureComic();
+  }
+  else if (tab.kind === "gallery") {
+    pane = buildGalleryPane();
     if (!IDE.comic.data && !IDE.comic.loading) ensureComic();
   }
   else pane = h("div", { class: "empty-editors", text: "未知编辑器类型" });
@@ -805,7 +812,7 @@ function buildWelcomePane() {
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => openSpecialTab("relations", true) }, icon("network"), "关系图"),
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => openSpecialTab("memory", true) }, icon("db"), "长期记忆"),
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => openSpecialTab("timing", true) }, icon("clock"), "时间花费"),
-      h("button", { type: "button", class: "vsc-btn small secondary", onclick: openComicWorkbench }, icon("terrain"), "AI漫剧工坊"),
+      h("button", { type: "button", class: "vsc-btn small secondary", onclick: openComicWorkbench }, icon("terrain"), "文本批量生图"),
     );
     right.appendChild(quick);
   } else {
@@ -1329,12 +1336,12 @@ async function indexMemoryFromIDE() {
 
 /* ================================================================ sidebar */
 function renderActivityBar() {
-  $$(".activity-btn").forEach((button) => button.classList.toggle("active", button.dataset.view === IDE.activeView));
+  $$(".activity-btn, .more-tool-btn").forEach((button) => button.classList.toggle("active", button.dataset.view === IDE.activeView));
 }
 
 function renderSidebar() {
   updateLayoutClasses();
-  const titles = { explorer: "资源管理器", write: "创作控制", library: "项目库", search: "搜索", relations: "关系图", memory: "长期记忆", timing: "时间花费", models: "模型中心", terrain: "地形 3DGS", shorthand: "人物速记", comic: "AI漫剧工坊", settings: "设定" };
+  const titles = { explorer: "资源管理器", write: "创作控制", library: "项目库", search: "搜索", relations: "关系图", memory: "长期记忆", timing: "时间花费", models: "模型中心", terrain: "地形 3DGS", shorthand: "人物速记", comic: "文本批量生图", settings: "设定" };
   $("#sidebar-title").textContent = titles[IDE.activeView] || "资源管理器";
   const actions = $("#sidebar-actions");
   actions.replaceChildren();
@@ -2542,140 +2549,6 @@ function buildModelsPane() {
   wrap.appendChild(downloadsBox);
   pane.appendChild(wrap);
   return pane;
-}
-
-/* ================================================================ AI 漫剧工坊：小说 → 中间剧本 → 分镜/抽图提示词 → 交接包 */
-function comicDownload(name, text) {
-  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = h("a", { href: url, download: name }); document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-async function ensureComic(force = false) {
-  if (!IDE.pid) return;
-  const c = IDE.comic;
-  if (c.loading || (c.data && !force)) return;
-  c.loading = true; c.error = "";
-  if (activeTab()?.kind === "comic") renderActiveEditor();
-  try {
-    c.data = await api(`/api/projects/${encodeURIComponent(IDE.pid)}/comic`);
-    if (c.data && c.data.episode && c.data.episode.options) {
-      const o = c.data.episode.options;
-      if (!c.chapters && c.data.episode.source) c.chapters = (c.data.episode.source.chapters || []).join(",");
-      if (o.art_style) c.artStyle = o.art_style; if (o.aspect_ratio) c.aspect = o.aspect_ratio; if (o.target_duration) c.duration = o.target_duration; if (o.creative_brief) c.brief = o.creative_brief;
-    }
-  } catch (err) { c.error = err.message; }
-  c.loading = false;
-  if (activeTab()?.kind === "comic") renderActiveEditor();
-}
-
-function openComicWorkbench() {
-  if (!IDE.pid) { toast("请先打开项目", "error"); return; }
-  addSpecialTab("comic", true); renderTabs(); renderActiveEditor(); ensureComic();
-}
-
-async function runComicAction(kind) {
-  const c = IDE.comic;
-  if (!IDE.pid || c.busy) return;
-  c.busy = true; c.error = ""; renderActiveEditor();
-  const ep = c.data && c.data.episode;
-  const payload = { chapters: c.chapters, art_style: c.artStyle, aspect_ratio: c.aspect, target_duration: Number(c.duration) || 60, creative_brief: c.brief, handoff_dir: c.handoffDir };
-  if (ep) payload.episode_id = ep.id;
-  const labels = { script: "生成中间剧本", storyboard: "拆解分镜并生成抽图提示词", pipeline: "一键生成剧本→分镜→提示词→导入包" };
-  toast(labels[kind] + "：模型正在工作…", "success");
-  try {
-    if (kind === "script") await api(`/api/projects/${encodeURIComponent(IDE.pid)}/comic/script`, { method: "POST", body: payload });
-    else if (kind === "storyboard") await api(`/api/projects/${encodeURIComponent(IDE.pid)}/comic/storyboard`, { method: "POST", body: { episode_id: ep.id, handoff_dir: c.handoffDir } });
-    else await api(`/api/projects/${encodeURIComponent(IDE.pid)}/comic/pipeline`, { method: "POST", body: payload });
-    await ensureComic(true);
-    toast(labels[kind] + "：完成", "success");
-  } catch (err) { c.error = err.message; toast("AI漫剧：" + err.message, "error"); }
-  c.busy = false; renderActiveEditor();
-}
-
-async function comicExport(kind) {
-  const c = IDE.comic; if (!IDE.pid || c.busy) return;
-  const ep = c.data && c.data.episode; if (!ep) return;
-  try {
-    const res = await api(`/api/projects/${encodeURIComponent(IDE.pid)}/comic/export`, { method: "POST", body: { episode_id: ep.id } });
-    const files = (await api(`/api/projects/${encodeURIComponent(IDE.pid)}/comic`)).export_files || {};
-    if (kind === "copy-prompt") {
-      const text = (files.prompts_jimeng || "").trim(); if (!text) return toast("还没有分镜提示词", "error");
-      await copyWithToast(text, "已复制全部抽图提示词，可直接粘贴到即梦/豆包");
-    } else if (kind === "copy-typetale") {
-      const text = files["typetale_ai_import.md"] || ""; if (!text) return toast("还没有完整分镜", "error");
-      await copyWithToast(text, "已复制 TypeTale AI 导入稿");
-    } else {
-      const map = { "script-md": ["script.md", "script.md"], "script-json": ["script.json", "script.json"], "storyboard-csv": ["storyboard.csv", "storyboard.csv"], "typetale": ["typetale_ai_import.md", "typetale_ai_import.md"], "prompts": ["prompts_jimeng.txt", "prompts_jimeng.txt"], "prompts-csv": ["storyboard.csv", "storyboard.csv"] };
-      const [key, filename] = map[kind] || [];
-      if (!key || !files[key]) return toast("尚未生成该文件", "error");
-      comicDownload(filename, files[key]); toast("已导出 " + filename, "success");
-    }
-  } catch (err) { toast("导出失败：" + err.message, "error"); }
-}
-
-function buildComicPane() {
-  const pane = h("div", { class: "editor-pane active" }), wrap = h("div", { class: "special-pane comic-pane" }), c = IDE.comic;
-  wrap.appendChild(h("div", { class: "special-head" },
-    h("div", {}, h("h2", { text: "AI漫剧工坊" }), h("p", { text: "小说章节 → 中间剧本 → 分镜表 → AI抽图提示词 → TypeTale / 即梦 / 豆包交接包。外部出图与视频生成仍需对应平台登录和额度。" })),
-    h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => openComicWorkbench() }, icon("refresh"), "刷新")));
-  wrap.appendChild(h("div", { class: "comic-steps" },
-    h("span", { text: "① 中间剧本" }), h("i", { text: "→" }), h("span", { text: "② 分镜/台词/时值" }), h("i", { text: "→" }), h("span", { text: "③ 抽图提示词" }), h("i", { text: "→" }), h("span", { text: "④ 交接包" })));
-  if (c.error) wrap.appendChild(h("div", { class: "form-error comic-error", text: c.error }));
-  if (c.loading && !c.data) wrap.appendChild(h("div", { class: "empty-note", text: "正在读取 AI 漫剧剧集…" }));
-  const form = h("div", { class: "vsc-card comic-form" });
-  const input = (value, placeholder, update, tag = "input") => { const el = h(tag, { class: "vsc-input", placeholder, value }); el.value = value || ""; el.addEventListener("input", () => update(el.value)); return el; };
-  form.appendChild(h("div", { class: "comic-form-grid" },
-    h("label", {}, h("span", { class: "side-label", text: "章节（空=最新章节；可用 1 或 1-2 或 1,3）" }), input(c.chapters, "1 或 1-2", (v) => c.chapters = v)),
-    h("label", {}, h("span", { class: "side-label", text: "画幅" }), (() => { const s = h("select", { class: "vsc-select" }, ...["9:16", "16:9", "1:1"].map(x => h("option", { value: x, text: x }))); s.value = c.aspect || "9:16"; s.addEventListener("change", () => c.aspect = s.value); return s; })()),
-    h("label", {}, h("span", { class: "side-label", text: "成片目标时长（秒）" }), input(String(c.duration), "60", (v) => c.duration = Number(v) || 60)),
-    h("label", {}, h("span", { class: "side-label", text: "画风 / 美术指导" }), input(c.artStyle, "日系动画电影感…", (v) => c.artStyle = v)),
-    h("label", { class: "comic-wide" }, h("span", { class: "side-label", text: "改编要求（可选）" }), input(c.brief, "保留原文主线；更悬疑；突出某个角色的心理…", (v) => c.brief = v))));
-  const handoffLabel = h("label", { class: "comic-wide" }, h("span", { class: "side-label", text: "自动交接目录（可选；空=项目 comic/inbox；可填写即梦/TypeTale 的导入文件夹）" }), input(c.handoffDir, "例如 D:\\AI动态漫\\收件箱", (v) => { c.handoffDir = v; }));
-  form.querySelector(".comic-wide").after(handoffLabel);
-  const ep = c.data && c.data.episode;
-  form.appendChild(h("div", { class: "comic-actions" },
-    h("button", { type: "button", class: "vsc-btn", disabled: c.busy, onclick: () => runComicAction("script") }, icon("edit"), "生成中间剧本"),
-    h("button", { type: "button", class: "vsc-btn secondary", disabled: c.busy || !ep || !ep.script, onclick: () => runComicAction("storyboard") }, icon("cpu"), "由剧本生成分镜+抽图提示词"),
-    h("button", { type: "button", class: "vsc-btn comic-primary", disabled: c.busy, onclick: () => runComicAction("pipeline") }, icon("play"), "一键全流程" + (c.busy ? "（生成中…）" : ""))));
-  wrap.appendChild(form);
-  if (ep) {
-    wrap.appendChild(h("div", { class: "comic-meta" }, h("b", { text: `${ep.id} · ${ep.title}` }), h("span", { text: `状态 ${ep.status} · 第 ${(ep.source.chapters || []).join("、")} 章` })));
-    if (ep.script) {
-      const files = c.data.export_files || {};
-      wrap.appendChild(h("div", { class: "comic-export-bar" },
-        h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => comicExport("script-md") }, icon("export"), "导出剧本 MD"),
-        h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => comicExport("script-json") }, icon("json"), "剧本 JSON"),
-        ep.storyboard ? h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => comicExport("storyboard-csv") }, icon("export"), "导出分镜 CSV") : null,
-        ep.storyboard ? h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => comicExport("typetale") }, icon("book"), "导出 TypeTale 导入稿") : null,
-        ep.storyboard ? h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => comicExport("prompts") }, icon("export"), "导出抽图提示词") : null,
-        ep.storyboard ? h("button", { type: "button", class: "vsc-btn small", onclick: () => comicExport("copy-prompt") }, icon("copy"), "复制即梦/豆包提示词") : null,
-        ep.storyboard ? h("button", { type: "button", class: "vsc-btn small", onclick: () => comicExport("copy-typetale") }, icon("copy"), "复制 TypeTale 导入稿") : null));
-      const details = h("details", { class: "chapter-details comic-script", open: true }, h("summary", { text: "中间剧本（可导出，后续分镜只依据它）" }));
-      details.appendChild(h("pre", { class: "comic-md", text: c.data.script_markdown || "" })); wrap.appendChild(details);
-    }
-    if (ep.storyboard) {
-      const shots = ep.storyboard.shots || [];
-      const board = h("div", { class: "comic-board" });
-      board.appendChild(h("div", { class: "comic-board-head" }, h("h3", { text: `分镜脚本 · ${shots.length} 镜 · ${ep.storyboard.total_duration} 秒 · ${ep.storyboard.aspect_ratio}` }), h("span", { class: "side-hint", text: "每镜提示词自包含，可直接抽图；同一画风与角色锚点贯穿全集。" })));
-      for (const s of shots) {
-        board.appendChild(h("div", { class: "comic-shot-card" },
-          h("div", { class: "comic-shot-head" }, h("b", { text: s.id }), h("span", { class: "meta-chip", text: `${s.duration}s · ${s.shot_size} · ${s.camera}` }), h("span", { class: "side-hint", text: (s.characters || []).join("、") })),
-          h("div", { class: "comic-shot-action", text: s.action || "" }),
-          s.dialogue ? h("div", { class: "comic-shot-line" }, h("b", { text: s.speaker || "角色" }), "：" + s.dialogue) : null,
-          s.narration ? h("small", { text: "旁白：" + s.narration }) : null,
-          h("div", { class: "comic-prompt" }, h("span", { text: "生图提示词" }), h("p", { text: s.image_prompt || "" }),
-            h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => copyWithToast(s.image_prompt || "", `${s.id} 提示词已复制`) }, icon("copy"), "复制此镜提示词")),
-          h("small", { class: "side-hint", text: "负面词：" + (s.negative_prompt || "") })));
-      }
-      wrap.appendChild(board);
-      wrap.appendChild(h("div", { class: "comic-handoff" }, h("b", { text: "交接目录：" }), h("code", { text: (ep.exports && ep.exports.handoff_dir) || c.data.handoff_dir }),
-        h("button", { type: "button", class: "vsc-btn small secondary", onclick: async () => { const dir = (ep.exports && ep.exports.handoff_dir) || c.data.handoff_dir; const err = await window.desktop?.openPath?.(dir); if (err) toast("打开目录失败：" + err, "error"); } }, icon("folder"), "打开交接目录"),
-        h("p", { class: "side-hint", text: "已将 script.md、storyboard.csv、typetale_ai_import.md、prompts_jimeng.txt、prompts_doubao.txt、JSON 包写入此处。TypeTale 用「AI 导入」选 typetale_ai_import.md / storyboard.csv；即梦、豆包粘贴提示词文本或上传 CSV；剪映在 TypeTale 导出草稿后继续剪辑。" })));
-    } else if (ep.script) wrap.appendChild(h("p", { class: "side-hint", text: "中间剧本已生成，可先导出阅读；点「由剧本生成分镜+抽图提示词」生成可交给 TypeTale/即梦/豆包的分镜包。" }));
-  } else wrap.appendChild(h("div", { class: "empty-note", text: "还没有剧集。设置章节、画幅和画风，点「生成中间剧本」或「一键全流程」。" }));
-  pane.appendChild(wrap); return pane;
 }
 
 /* ================================================================ 地形 3DGS（骰子 + 上章文本） */
@@ -4736,7 +4609,8 @@ const COMMANDS = [
   { id: "open-relations", title: "视图: 多人关系数值图", detail: "Ctrl+Shift+R", icon: "network" },
   { id: "open-memory", title: "视图: 长期记忆与语义检索", icon: "db" },
   { id: "open-timing", title: "视图: 时间花费", icon: "clock" },
-  { id: "open-comic", title: "视图: AI漫剧工坊（剧本→分镜→抽图提示词）", icon: "terrain" },
+  { id: "open-comic", title: "视图: 文本批量生图（剧本→分镜→抽图提示词）", icon: "terrain" },
+  { id: "open-gallery", title: "视图: 图库 · 分镜时间轴与角色配音", icon: "folder" },
   { id: "focus-explorer", title: "视图: 资源管理器", icon: "files" },
   { id: "focus-search", title: "视图: 搜索", detail: "Ctrl+Shift+F", icon: "search" },
   { id: "toggle-sidebar", title: "查看: 切换侧边栏", detail: "Ctrl+B", icon: "sidebar" },
@@ -4818,6 +4692,7 @@ async function executeCommand(cmd) {
     case "open-memory": await activateView("memory"); break;
     case "open-timing": await activateView("timing"); break;
     case "open-comic": openComicWorkbench(); break;
+    case "open-gallery": openGalleryWorkbench(); break;
     case "focus-explorer": await activateView("explorer"); break;
     case "focus-search": await activateView("search"); const s = $("#search-input"); if (s) s.focus(); break;
     case "toggle-sidebar": toggleSidebar(); break;
@@ -4875,7 +4750,15 @@ function bindStaticEvents() {
   }));
   document.addEventListener("click", (event) => { if (!event.target.closest(".menu-root")) closeMenus(); });
 
-  $$(".activity-btn").forEach((button) => button.addEventListener("click", () => activateView(button.dataset.view)));
+  const moreTools = $("#more-tools-menu");
+  $$(".activity-btn, .more-tool-btn").forEach((button) => button.addEventListener("click", () => {
+    if (button.id === "activity-more") { moreTools.classList.toggle("hidden"); return; }
+    moreTools.classList.add("hidden");
+    if (button.id === "activity-comic") { openComicWorkbench(); return; }
+    if (button.id === "activity-gallery") { openGalleryWorkbench(); return; }
+    activateView(button.dataset.view);
+  }));
+  document.addEventListener("click", (event) => { if (!event.target.closest("#more-tools-menu") && !event.target.closest("#activity-more")) moreTools.classList.add("hidden"); });
   $("#tabs-actions").addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;

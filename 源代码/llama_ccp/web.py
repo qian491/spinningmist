@@ -59,6 +59,10 @@ from . import model_scan
 from . import text_import
 from . import console as console_mod
 from . import comic as comic_mod
+from . import imagegen as imagegen_mod
+from . import watermark as watermark_mod
+from . import dubbing as dubbing_mod
+from . import jianying_export as jianying_export_mod
 from .staging import appearance_markdown, project_appearance_orders
 
 STATIC_DIR = Path(__file__).resolve().parent / "web"
@@ -68,6 +72,8 @@ STATIC_FILES = {"index.html": "text/html", "app.js": "application/javascript", "
 IDE_STATIC_FILES = {
     "ide/index.html": "text/html",
     "ide/app.js": "application/javascript",
+    "ide/comic-ui.js": "application/javascript",
+    "ide/gallery-ui.js": "application/javascript",
     "ide/style.css": "text/css",
     "ide/theme.css": "text/css",
     "ide/icon.svg": "image/svg+xml",
@@ -1656,7 +1662,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise console_mod.ConsoleError(f"未知命令：{name}。输入 help 查看可用命令。")
         except console_mod.ConsoleError as exc:
             return {"ok": False, "kind": "error", "output": ["错误：" + str(exc)], "refresh": False}
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
             return {"ok": False, "kind": "error", "output": ["错误：" + str(exc)], "refresh": False}
 
     # ---- external manuscript import (v0.5.0) -------------------------------
@@ -2200,12 +2206,21 @@ class WorkbenchServer(ThreadingHTTPServer):
         if pid not in self.registry: raise ConfigError("项目不存在")
         project_dir = self.registry[pid]
         ep = comic_mod.load_episode(project_dir)
-        result: dict[str, Any] = {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir), "handoff_dir": str(project_dir / comic_mod.COMIC_DIR / "inbox")}
+        default_handoff = (project_dir / comic_mod.COMIC_DIR / "inbox").resolve()
+        result: dict[str, Any] = {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir), "handoff_dir": str(default_handoff), "handoff_fallback": False, "export_dir": "", "dubbing_voices": dubbing_mod.catalog()}
         if ep:
+            export_dir, handoff_dir, handoff_fallback = comic_mod.resolve_export_paths(project_dir, ep)
+            result["handoff_dir"] = str(handoff_dir)
+            result["handoff_fallback"] = handoff_fallback
+            result["export_dir"] = str(export_dir)
             result["script_markdown"] = comic_mod.script_markdown(ep) if ep.get("script") else ""
             result["storyboard_markdown"] = comic_mod.storyboard_markdown(ep) if ep.get("storyboard") else ""
             result["prompts"] = comic_mod.prompt_lines(ep) if ep.get("storyboard") else []
             result["export_files"] = comic_mod.export_files(ep)
+            try:
+                result["dubbing_preview"] = dubbing_mod.assign_voices(self.engine(pid).characters)
+            except Exception:
+                result["dubbing_preview"] = {}
         return result
 
     def _comic_run_locked(self, pid: str, action, payload: dict[str, Any], **kwargs):
@@ -2261,6 +2276,152 @@ class WorkbenchServer(ThreadingHTTPServer):
         ep["status"] = "storyboard" if ep.get("storyboard") else "script" if ep.get("script") else "draft"
         comic_mod.save_episode(self.registry[pid], ep)
         return {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(self.registry[pid])}
+
+    def _comic_dubbing_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep or not ep.get("storyboard"):
+            raise ConfigError("还没有分镜，先完成分镜再配音")
+        engine = self.engine(pid)
+        overrides = payload.get("voices") if isinstance(payload.get("voices"), dict) else {}
+        result = dubbing_mod.synthesize_episode(project_dir, ep, engine.characters, include_narration=bool(payload.get("include_narration", True)), force=bool(payload.get("force", False)), overrides=overrides)
+        return {"ok": True, "episode": ep, "dubbing": result, "episodes": comic_mod.list_episodes(project_dir)}
+
+    def comic_dubbing(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self._comic_guard(pid)
+        return self._comic_run_locked(pid, self._comic_dubbing_locked, payload)
+
+    def comic_gallery_select(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep or not ep.get("storyboard"): raise ConfigError("还没有分镜图库")
+        shot_id = str(payload.get("shot_id") or "")
+        if not any(str(s.get("id")) == shot_id for s in ep["storyboard"].get("shots") or []): raise ConfigError("镜头不存在")
+        entry = (ep.get("generated_images") or {}).get(shot_id) or {}
+        candidates = entry.get("clean_images") or entry.get("images") or []
+        try: index = int(payload.get("index", 0))
+        except (TypeError, ValueError): raise ConfigError("候选图编号不正确")
+        if index < 0 or index >= len(candidates): raise ConfigError("候选图不存在")
+        ep.setdefault("gallery", {}).setdefault("selections", {})[shot_id] = index
+        comic_mod.save_episode(project_dir, ep)
+        return {"ok": True, "episode": ep}
+
+    def comic_export_jianying(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep: raise ConfigError("还没有剧集")
+        root = payload.get("draft_root") or None
+        result = jianying_export_mod.export_jianying(project_dir, ep, Path(root).expanduser() if root else None,
+                                                    name=payload.get("name") or None, overwrite=True,
+                                                    include_subtitles=bool(payload.get("include_subtitles", True)))
+        comic_mod.save_episode(project_dir, ep)
+        return {"ok": True, "result": result, "episode": ep}
+
+    def comic_media_path(self, pid: str, relative: str) -> tuple[Path, str]:
+        """Resolve an episode image/audio path strictly inside this project's comic dir."""
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid].resolve()
+        comic_root = (project_dir / comic_mod.COMIC_DIR).resolve()
+        candidate = (project_dir / str(relative or "")).resolve()
+        try:
+            candidate.relative_to(comic_root)
+        except ValueError as exc:
+            raise ConfigError("媒体路径不属于当前作品") from exc
+        if not candidate.is_file():
+            raise ConfigError("媒体文件不存在")
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp3": "audio/mpeg", ".wav": "audio/wav"}.get(candidate.suffix.lower())
+        if not mime: raise ConfigError("不支持的媒体类型")
+        return candidate, mime
+
+    def _comic_image_providers(self, pid: str) -> dict[str, Any]:
+        engine = self.engine(pid)
+        raw = engine.settings
+        providers = dict(raw.get("image_providers") or {})
+        # Fall back to project settings.json raw so credentials in configured
+        # image-provider entries are available only server-side.
+        try:
+            disk = read_json(self.registry[pid] / "settings.json") or {}
+            if isinstance(disk.get("image_providers"), dict):
+                providers = dict(disk["image_providers"])
+        except Exception:
+            pass
+        return providers
+
+    def comic_images_plan(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]; ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        shots = (ep or {}).get("storyboard", {}).get("shots") or []
+        count = len(shots) if payload.get("shot_count") is None else int(payload.get("shot_count"))
+        try: hourly = float(payload.get("time_value_cny_per_hour", 20))
+        except (TypeError, ValueError): hourly = 20.0
+        try: budget = float(payload.get("budget_cny", 0) or 0)
+        except (TypeError, ValueError): budget = 0.0
+        try: wait = int(payload.get("max_wait_seconds", 0) or 0)
+        except (TypeError, ValueError): wait = 0
+        scan = imagegen_mod.scan_image_tools(self._comic_image_providers(pid))
+        plan = imagegen_mod.plan_route(scan, count, time_value_cny_per_hour=max(0.0, hourly), budget_cny=max(0.0, budget), max_wait_seconds=max(0, wait))
+        return {"ok": True, "scan": scan, "plan": plan, "shot_count": len(shots), "episode_id": (ep or {}).get("id")}
+
+    def comic_images_submit(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]; ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep or not ep.get("storyboard"): raise ConfigError("还没有分镜，不能提交生图")
+        shots = ep["storyboard"].get("shots") or []
+        provider_id = str(payload.get("provider_id") or "")
+        providers = self._comic_image_providers(pid)
+        scan = imagegen_mod.scan_image_tools(providers)
+        tool = next((t for t in scan["tools"] if t["id"] == provider_id), None)
+        if tool is None: raise ConfigError("找不到指定的生图工具")
+        if not tool.get("auto_submit"):
+            raise imagegen_mod.ImageGenerationError(str(tool.get("detail") or "该工具不支持自动提交"))
+        if tool.get("engine") == "openai_images": tool["_config"] = dict(providers.get(tool.get("api_name")) or {})
+        wanted = payload.get("shot_ids")
+        selected = [s for s in shots if (not wanted or s.get("id") in wanted) and int((s.get("duration") or 0) * 1000) >= 0]
+        if payload.get("only_missing", True):
+            done = ep.get("generated_images") or {}
+            selected = [s for s in selected if not (done.get(s.get("id")) or {}).get("images")]
+        limit = max(1, min(len(shots), int(payload.get("limit") or len(selected) or 1)))
+        selected = selected[:limit]
+        if not selected: raise ConfigError("没有待提交的镜头")
+        outdir = project_dir / comic_mod.COMIC_DIR / "episodes" / str(ep["id"]) / "images"
+        generated = ep.setdefault("generated_images", {})
+        done = []; failures = []
+        for shot in selected:
+            try:
+                res = imagegen_mod.submit_to_tool(tool, str(shot.get("image_prompt") or ""), str(shot.get("id") or "shot"), outdir, negative_prompt=str(shot.get("negative_prompt") or ""), aspect_ratio=str(ep["storyboard"].get("aspect_ratio") or "9:16"))
+                stored_images = []
+                for image_path in res["images"]:
+                    entry = {"path": image_path, "bytes": Path(image_path).stat().st_size}
+                    try:
+                        from PIL import Image
+                        with Image.open(image_path) as img:
+                            entry["width"], entry["height"] = img.size
+                    except Exception:
+                        pass
+                    stored_images.append(entry)
+                clean_images = []
+                for idx, image_path in enumerate(res["images"], 1):
+                    try:
+                        clean_path = outdir / "clean" / f"{shot.get('id')}-clean-{idx}.png"
+                        info = watermark_mod.clean_image(Path(image_path), clean_path)
+                        from PIL import Image
+                        with Image.open(clean_path) as clean_im:
+                            cw, ch = clean_im.size
+                        clean_images.append({"path": str(clean_path), "width": cw, "height": ch, "bytes": clean_path.stat().st_size, "method": info["method"], "mask_pixels": info["mask_pixels"]})
+                    except Exception as wm_exc:
+                        clean_images.append({"error": str(wm_exc), "source": image_path})
+                generated[str(shot.get("id"))] = {"provider": provider_id, "model": res.get("model"), "images": stored_images, "clean_images": clean_images, "seconds": res["seconds"], "submitted_at": imagegen_mod._now()}
+                done.append(str(shot.get("id")))
+            except Exception as exc:
+                failures.append({"shot_id": shot.get("id"), "error": str(exc)})
+            try:
+                comic_mod.save_episode(project_dir, ep)
+            except Exception:
+                pass
+            if failures and payload.get("stop_on_error", True): break
+        return {"ok": not failures, "submitted": done, "failures": failures, "provider_id": provider_id, "generated_images": generated, "remaining": max(0, len(shots) - sum(1 for x in shots if (generated.get(str(x.get("id"))) or {}).get("images")))}
 
     def models_payload(self, pid: str) -> dict[str, Any]:
         engine = self.engine(pid)
@@ -3847,7 +4008,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return self._serve_static("index.html")
             if path in ("/ide", "/ide/"):
                 return self._serve_static("ide/index.html")
-            if path in ("/ide/app.js", "/ide/style.css", "/ide/theme.css", "/ide/icon.svg", "/ide/icon-128.png"):
+            if path in ("/ide/app.js", "/ide/comic-ui.js", "/ide/gallery-ui.js", "/ide/style.css", "/ide/theme.css", "/ide/icon.svg", "/ide/icon-128.png"):
                 return self._serve_static(path.lstrip("/"))
             if path.startswith("/static/"):
                 return self._serve_static(path[len("/static/"):])
@@ -3878,6 +4039,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 rest = path.split("/")[4:]
                 if pid is not None and pid in self.server.registry and not rest:
                     return self._send_json(200, self.server.project_detail(pid))
+                if pid is not None and pid in self.server.registry and rest == ["comic", "media"]:
+                    media_path, media_mime = self.server.comic_media_path(pid, (parse_qs(parsed.query).get("path") or [""])[0])
+                    data = media_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", media_mime)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Accept-Ranges", "none")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if pid is not None and pid in self.server.registry and rest == ["memory"]:
                     return self._send_json(200, self.server.memory_listing(pid))
                 if pid is not None and pid in self.server.registry and rest == ["models"]:
@@ -3969,7 +4141,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         return self._send_error_json(404, "任务不存在")
                     return self._send_json(200, {"id": job.id, "done": job.done, "events": len(job.events)})
             return self._send_error_json(404, "未找到：" + path)
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")
@@ -4049,6 +4221,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.comic_export(pid, payload))
                 if rest == ["comic", "save"]:
                     return self._send_json(200, self.server.comic_save(pid, payload))
+                if rest == ["comic", "images", "plan"]:
+                    return self._send_json(200, self.server.comic_images_plan(pid, payload))
+                if rest == ["comic", "images", "submit"]:
+                    return self._send_json(200, self.server.comic_images_submit(pid, payload))
+                if rest == ["comic", "dubbing"]:
+                    return self._send_json(200, self.server.comic_dubbing(pid, payload))
+                if rest == ["comic", "gallery", "select"]:
+                    return self._send_json(200, self.server.comic_gallery_select(pid, payload))
+                if rest == ["comic", "jianying", "export"]:
+                    return self._send_json(200, self.server.comic_export_jianying(pid, payload))
                 if rest == ["relations", "parse-matrix"]:
                     return self._send_json(200, self.server.parse_relation_matrix_payload(pid, payload))
                 if len(rest) == 3 and rest[0] == "terrain" and rest[2] == "roll":
@@ -4100,7 +4282,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.shorthand_auto_bindings(pid))
                 return self._send_error_json(404, "未知接口")
             return self._send_error_json(404, "未知接口")
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")
@@ -4133,7 +4315,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.save_chapter(pid, number, payload.get("prose")))
                 return self._send_error_json(404, "未知接口")
             return self._send_error_json(404, "未知接口")
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")

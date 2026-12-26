@@ -455,6 +455,7 @@ def prompt_lines(episode: dict[str, Any]) -> list[str]:
 
 
 def export_files(episode: dict[str, Any]) -> dict[str, str]:
+    portable_episode = {key: value for key, value in episode.items() if key != "exports"}
     return {
         "script.md": script_markdown(episode),
         "script.json": json.dumps(episode.get("script") or {}, ensure_ascii=False, indent=2) + "\n",
@@ -464,14 +465,52 @@ def export_files(episode: dict[str, Any]) -> dict[str, str]:
         "typetale_ai_import.md": typetale_import_text(episode),
         "prompts_jimeng.txt": "\n".join(prompt_lines(episode)) + "\n",
         "prompts_doubao.txt": "\n".join(prompt_lines(episode)) + "\n",
-        "ai_comic_package.json": json.dumps({"format": "spinning-mist-ai-comic-v1", "episode": episode}, ensure_ascii=False, indent=2) + "\n",
+        "ai_comic_package.json": json.dumps({"format": "spinning-mist-ai-comic-v1", "episode": portable_episode}, ensure_ascii=False, indent=2) + "\n",
     }
+
+
+def resolve_export_paths(project_dir: Path, episode: dict[str, Any]) -> tuple[Path, Path, bool]:
+    """Resolve export/handoff paths on *this* machine.
+
+    Episode JSON stores project-relative paths for in-project exports/handoff.
+    Legacy absolute paths from another installation are ignored: exports go to
+    the current project's comic/<id>/exports and handoff falls back to
+    comic/inbox. A custom external absolute path is used only if it exists on
+    this machine; otherwise the portable inbox is returned.
+    """
+    project_dir = Path(project_dir).resolve()
+    rel_exports = Path(COMIC_DIR) / "episodes" / str(episode["id"]) / "exports"
+    exports_dir = (project_dir / rel_exports).resolve()
+    stored = str((episode.get("exports") or {}).get("handoff_dir") or "").strip()
+    fallback = False
+    if not stored:
+        handoff = (project_dir / COMIC_DIR / "inbox").resolve()
+    else:
+        candidate = Path(stored).expanduser()
+        if not candidate.is_absolute():
+            handoff = (project_dir / candidate).resolve()
+        elif candidate.is_dir():
+            handoff = candidate.resolve()
+        else:
+            handoff = (project_dir / COMIC_DIR / "inbox").resolve()
+            fallback = True
+    return exports_dir, handoff, fallback
+
+
+def _portable_handoff(project_dir: Path, target: Path) -> str:
+    target = Path(target).resolve()
+    try:
+        return target.relative_to(Path(project_dir).resolve()).as_posix()
+    except ValueError:
+        return str(target)
 
 
 def write_exports(project_dir: Path, episode: dict[str, Any]) -> dict[str, Any]:
     if not episode.get("script"):
         raise ComicError("还没有剧本，不能导出")
-    outdir = Path(project_dir) / COMIC_DIR / "episodes" / str(episode["id"]) / "exports"
+    project_dir = Path(project_dir).resolve()
+    rel_dir = f"{COMIC_DIR}/episodes/{episode['id']}/exports"
+    outdir = project_dir / rel_dir
     outdir.mkdir(parents=True, exist_ok=True)
     files = export_files(episode)
     if not episode.get("storyboard"):
@@ -482,23 +521,35 @@ def write_exports(project_dir: Path, episode: dict[str, Any]) -> dict[str, Any]:
             path.write_text(text, encoding="utf-8-sig", newline="")
         else:
             path.write_text(text, encoding="utf-8", newline="\n")
-    meta = {"dir": str(outdir), "files": {name: {"path": str(outdir / name), "size": (outdir / name).stat().st_size} for name in files}, "exported_at": _now()}
-    episode["exports"] = meta
+    old_handoff = str((episode.get("exports") or {}).get("handoff_dir") or "")
+    stored = {
+        "dir": rel_dir,
+        "files": {name: {"path": f"{rel_dir}/{name}", "size": (outdir / name).stat().st_size} for name in files},
+        "exported_at": _now(),
+    }
+    if old_handoff:
+        stored["handoff_dir"] = old_handoff
+    episode["exports"] = stored
     save_episode(project_dir, episode)
-    return meta
+    # API-facing metadata is absolute for this process only; disk stays relative.
+    return {"dir": str(outdir), "files": {name: {"path": str(outdir / name), "size": (outdir / name).stat().st_size} for name in files}, "exported_at": stored["exported_at"], "stored": stored}
 
 
 def copy_export_to_handoff(project_dir: Path, episode: dict[str, Any], target_dir: str | Path | None = None) -> dict[str, Any]:
     """Write a stable 'latest' handoff folder that other local tools can watch/import."""
-    meta = episode.get("exports") or write_exports(project_dir, episode)
-    src = Path(meta["dir"])
+    project_dir = Path(project_dir).resolve()
+    meta = write_exports(project_dir, episode)
+    src, _default_handoff, _fallback = resolve_export_paths(project_dir, episode)
     if target_dir:
         dst = Path(target_dir).expanduser()
+        if not dst.is_absolute():
+            dst = project_dir / dst
+        dst = dst.resolve()
         dst.mkdir(parents=True, exist_ok=True)
         for p in src.iterdir():
             if p.is_file():
                 shutil.copy2(p, dst / p.name)
-        episode.setdefault("exports", {})["handoff_dir"] = str(dst)
+        episode.setdefault("exports", {})["handoff_dir"] = _portable_handoff(project_dir, dst)
         save_episode(project_dir, episode)
         return {"dir": str(dst), "files": [p.name for p in sorted(dst.iterdir()) if p.is_file()]}
-    return {"dir": meta["dir"], "files": sorted(meta["files"])}
+    return {"dir": str(src), "files": sorted(meta["files"])}

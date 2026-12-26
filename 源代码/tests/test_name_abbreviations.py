@@ -358,9 +358,9 @@ class AbbreviationRuleAndAssetTests(unittest.TestCase):
             self.assertIn(token, console_py, token)
         self.assertEqual(shorthand_mod.name_abbreviation_block([{"code": "L", "name": "林雾", "role": "主角", "initial": "L"}])["by_name"], {"林雾": "L"})
         package = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(package["version"], "0.7.1")
+        self.assertEqual(package["version"], "0.8.0")
         iss = (ROOT / "installer" / "llama-ccp.iss").read_text(encoding="utf-8-sig")
-        self.assertIn('#define MyAppVersion "0.7.1"', iss)
+        self.assertIn('#define MyAppVersion "0.8.0"', iss)
 
 
 if __name__ == "__main__":

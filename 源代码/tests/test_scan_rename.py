@@ -308,7 +308,7 @@ class SpinningMistBrandingTests(unittest.TestCase):
         self.assertIn('"auto_vector_demo"', main_js, "fallback for old checkouts")
         package = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
         self.assertEqual(package["productName"], "Spinning Mist")
-        self.assertEqual(package["version"], "0.7.1")
+        self.assertEqual(package["version"], "0.8.0")
         splash = (ROOT / "desktop" / "splash.html").read_text(encoding="utf-8")
         self.assertIn("<h1>Spinning Mist</h1>", splash)
         self.assertIn('<div class="logo"><img src="assets/icon.svg" alt="Spinning Mist"></div>', splash)

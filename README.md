@@ -2,11 +2,25 @@
 
 **本地多角色随机推进小说工作台** · Windows ARM64 · Electron + Python + 多模型
 
-你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.7.1**。
+你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.8.0**。
 
 > 这个仓库是发布目录：`README.md` 只留在根目录，源码在 `源代码/`，安装包在 `安装包/`，使用与构建文档在 `docs/`。源码目录不再混入 README、私人作品、模型权重或运行日志。
 
-## v0.7.1 更新重点
+## v0.8.0 更新重点
+
+- **文本批量生图**：原「AI漫剧工坊」更名为文本批量生图；主导航收成 4 个，其他工具归入「更多工具」。中间剧本、分镜、抽图提示词、导入包仍可导出；漫剧界面拆为独立 `comic-ui.js`。
+- **图库·分镜时间轴**：生成的图片自动按分镜顺序和时长入轨，每镜可查看并选定主图候选，选择结果写回剧集。
+- **角色 TTS 配音**：按角色卡性别、年龄、语气描述自动从 10 个神经语音中选择声线、语速和音高；逐句合成、缓存、量长，自动延长装不下台词的镜头；支持旁白开关、手动声线覆盖与 WAV 混音。使用微软 Edge 线上 TTS，需要网络。
+- **原创音效与 BGM**：新增本地合成器，生成 30 个镜头对应的环境音效和《雾钟夜想》氛围 BGM，剪辑草稿中配音、音效、BGM 独立成轨。
+- **剪映草稿导出**：一键生成 `draft_content.json` / `draft_meta_info.json` / 封面到剪映标准草稿目录，含视频轨、三条音频轨和 21 条字幕。
+- **分层景深导演版**：当前实测项目用本机 BRIA RMBG-1.4 分离前景人物/背景底图，草稿 5 条视频轨（背景慢推、人物视差、流雾、浮尘、暗角），人物与背景使用不同幅度/方向关键帧；每镜淡入淡出，流雾漂移、浮尘下沉。
+- **生图工具扫描与成本路由**：扫描本地 SD WebUI/ComfyUI、元宝桌面端及可用的网页调试窗口，按 `金钱成本 + 墙钟秒数/3600×时间价值` 比较；配置预算与等待上限。支持 SD WebUI、OpenAI 兼容图像 API 与元宝网页 CDP 自动提交。
+- **元宝网页自动提交**：`yuanbao_web.py` 复用已登录 Edge 调试端口，提交/取高清四张候选/下载/本地去水印/写入 `generated_images`。网页调试窗口关闭或未登录时自动降级为不可用。
+- **本地去水印**：纯 NumPy/Pillow 扩散修复，保留原图，清洗版写 `images/clean/`，不调用元宝处理水印。
+- **交接路径可移植**：导出/交接路径保存为项目相对路径，换机器自动解析；旧绝对路径失效时回退到当前项目 `comic/inbox`。
+- 回归：**142 项**测试通过。安装包不再打包大型 GGUF，约 169.5 MB。
+
+## v0.7.1 更新重点（历史）
 
 - **上下文按在场角色裁剪**：导演仍拿紧凑全名册用于选角；演员、旁白、审查模型只获得**本轮在场角色**的速记块（关系只保留同场对，锚点只留同场）。当前《幻想乡梦隙录》实测该块从全量 6,445 字符降到 238 字符（-96.3%），审查提示也复用同一块，去掉重复的完整关系描述与大段角色卡原文。
 - **独立审查模型（reviewer）**：新增独立路由与 JSON 验收关卡。每位演员输出后，审查模型核对导演走向、事件/结局、同场名单、角色设定与前文，判断是否跑题、替别人说话/行动、让名单外角色入场、出戏、泄密或违背连续性；旁白成稿后也会再审一次。未通过会带着具体违规引用和修改意见退回重写（默认重试 1 次）；仍不通过则本轮不提交。章节记录保存 `independent_review` 审核结果，模型中心可单独指定审查模型。
@@ -20,13 +34,15 @@
 ## 功能
 
 
-## AI漫剧工坊（v0.7.1）
+## 文本批量生图、图库、配音与剪映交付（v0.8.0）
 
-- 从小说章节一键生成**中间剧本**（场/节拍/动作/台词/旁白/音效/人物定妆），可单独导出 `script.md`、`script.json`，可回存修改。
-- 依据定稿剧本自动生成 20–40 镜分镜表和**适用于即梦 / 豆包 / TypeTale 的中文抽图提示词**：每镜含景别、运镜、时长、角色、动作、台词、旁白、音效、image_prompt、negative_prompt。
-- 一键全流程「章节→中间剧本→分镜→提示词→交接包」，自动写出 `script.md`、`storyboard.csv`（带 BOM）、`storyboard.json`、`typetale_ai_import.md`、`prompts_jimeng.txt`、`prompts_doubao.txt`、`ai_comic_package.json`；界面可一键下载、复制到剪贴板、打开交接目录。默认交接目录为项目 `comic/inbox`，也可在工坊填写外部导入文件夹。
-- 模型中心新增「AI漫剧编导」路由（`routing.comic`，默认 primary，建议改派长上下文/云端强模型；`llm.max_tokens.comic=4096`）。
-- 边界：Spinning Mist 自动完成剧本、分镜、提示词与导入包；外部 TypeTale/即梦/豆包仍由对应软件登录和额度控制，出图、配音、TypeTale 排版与剪映成片不在本机后端直接调用范围内。
+- `comic.py` 负责中间剧本、分批分镜、时值拟合、交接导出与可移植路径；`imagegen.py` 负责工具探测与成本/时间路由。
+- `yuanbao_web.py` 用 CDP 连接用户已登录的元宝网页版；原图以 1152×2048 PNG 下载，四张候选按分镜保存。
+- `watermark.py` 本地去水印，原图保留；`images/clean/` 为选用图库。
+- `dubbing.py` 根据角色卡音色描述自动配声线，21 句对白/旁白实际合成并混成 `audio/mix.wav`；台词过长时扩展镜头，当前时间轴 165.7 秒。
+- `soundtrack.py` 生成原创背景音乐《雾钟夜想》与 30 个分镜匹配的环境音效。
+- `jianying_export.py` 输出剪映标准草稿：30 个镜头、5 条视频层（背景、人物、流雾、浮尘、暗角）、3 条音频轨、21 条字幕。当前个人作品生成的草稿名为「雾中问路-分层景深导演版」。
+- 边界：Edge TTS 需联网；元宝网页自动提交依赖已登录的调试浏览器窗口；自动抠图为本地 BRIA RMBG-1.4 推理，会把灯柱等显著前景一并保留并可残留少量背景边；剪映安装位置与版本需兼容明文草稿格式。
 
 - **速记效率升级**：运行时提示词的关系表改为（P/H/C、T/D/R 只保留代号+数值），大项目实测上下文 13,804→6,445 字符（-53.3%）；导演指示支持在人物代号前加 at 符号来引用角色，发送前自动展开为全名；模型正文仍写全名。新增速记效率测试 3 项。
 
@@ -50,16 +66,18 @@
 │  ├─ novel.py                       CLI / Web 后端入口
 │  ├─ llama_ccp/                     Python 后端与原生 JS/CSS 前端
 │  │  ├─ engine.py / prompts.py / staging.py
+│  │  ├─ comic.py / imagegen.py / dubbing.py
+│  │  ├─ soundtrack.py / watermark.py / yuanbao_web.py / jianying_export.py
 │  │  ├─ config.py / web.py / server.py / model_hub.py
-│  │  └─ web/ide/                    Electron 中的原生工作台
+│  │  └─ web/ide/                    Electron 工作台；comic-ui.js / gallery-ui.js 独立模块
 │  ├─ desktop/                       Electron 主进程、启动画面、图标
 │  ├─ installer/                     Inno Setup 6 安装脚本
 │  ├─ tools/                         模型下载、mock 模型服务等
-│  ├─ tests/                         137 项 unittest
+│  ├─ tests/                         142 项 unittest
 │  ├─ templates/、examples/           空白模板与示例
 │  └─ engine/cpu/                    随附的 llama.cpp CPU 推理引擎
 └─ 安装包/
-   ├─ SpinningMist-Setup-0.7.1.exe   最新安装包（Windows ARM64，约 140.4 MiB）
+   ├─ SpinningMist-Setup-0.8.0.exe   最新安装包（Windows ARM64，约 161.7 MiB）
    └─ SHA256SUMS.txt                 安装包校验值
 ```
 
@@ -67,14 +85,14 @@
 
 ## 安装包
 
-- 文件：`安装包/SpinningMist-Setup-0.7.1.exe`
+- 文件：`安装包/SpinningMist-Setup-0.8.0.exe`
 - 平台：**Windows ARM64**（普通 Intel/AMD 的 x64 Windows 需要另行构建 x64 版）
-- 大小：147,290,682 字节
-- SHA-256：`698368a7b75cfb7cd28055f2e039dfae1d0ed73f31ad222b21471c5787aeb91b`
-- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.7.1.exe' -Algorithm SHA256`
+- 大小：169,545,144 字节
+- SHA-256：`1af9f28718fd39e3a87ab2551413798311222638c8843fdb796cbc3e5c45414d`
+- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.8.0.exe' -Algorithm SHA256`
 - 安装：双击后按提示完成；当前安装程序未做商业代码签名，Windows SmartScreen 可能提示，选择“更多信息 → 仍要运行”。
 - 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`；升级/卸载不会删除 `backend\projects` 中的作品数据。
-- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.7.1>
+- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.8.0>
 
 安装包不含大型 GGUF、私人项目或 API Key。它已带本地推理引擎，新电脑可以：
 
@@ -100,7 +118,7 @@ python -X utf8 novel.py --help
 python -X utf8 -m unittest discover -s tests
 ```
 
-当前测试 **137 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
+当前测试 **142 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
 
 ## 关于本地模型与云端 API
 
@@ -112,4 +130,4 @@ python -X utf8 -m unittest discover -s tests
 ## GitHub
 
 - 仓库：<https://github.com/qian491/spinningmist>
-- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.7.1>
+- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.8.0>

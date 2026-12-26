@@ -248,9 +248,9 @@ class CastModelsHttpTests(unittest.TestCase):
         ):
             self.assertIn(token, web_py, token)
         package = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(package["version"], "0.7.1")
+        self.assertEqual(package["version"], "0.8.0")
         iss = (ROOT / "installer" / "llama-ccp.iss").read_text(encoding="utf-8-sig")
-        self.assertIn('#define MyAppVersion "0.7.1"', iss)
+        self.assertIn('#define MyAppVersion "0.8.0"', iss)
 
 
 if __name__ == "__main__":
