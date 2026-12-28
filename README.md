@@ -1,5 +1,4 @@
-# Spinning Mist · 幻想乡梦隙录
-
+# Spinning Mist 
 本地小说创作、长线角色记忆，以及从小说到 AI 漫剧交接包的一体化桌面工具。  
 技术栈：Python 后端 + 原生 JavaScript 工作台 + Electron 外壳；支持 Windows ARM64。
 
