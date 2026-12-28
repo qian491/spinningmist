@@ -1,133 +1,90 @@
-# Spinning Mist
+# Spinning Mist · 幻想乡梦隙录
 
-**本地多角色随机推进小说工作台** · Windows ARM64 · Electron + Python + 多模型
+本地小说创作、长线角色记忆，以及从小说到 AI 漫剧交接包的一体化桌面工具。  
+技术栈：Python 后端 + 原生 JavaScript 工作台 + Electron 外壳；支持 Windows ARM64。
 
-你写世界观、人设和设定；骰子决定事件、结局和候选分支，导演模型选角并排出人物出场顺序；本地或云端小模型扮演角色、写正文；每章完成后写入角色长期记忆。当前版本 **v0.8.0**。
+**当前最新版：v0.10.0** · [下载安装包](https://github.com/qian491/spinningmist/releases/tag/v0.10.0) · [全部发布](https://github.com/qian491/spinningmist/releases)
 
-> 这个仓库是发布目录：`README.md` 只留在根目录，源码在 `源代码/`，安装包在 `安装包/`，使用与构建文档在 `docs/`。源码目录不再混入 README、私人作品、模型权重或运行日志。
+> 本仓库是发布仓库：根目录只保留 `README.md`，源码在 `源代码/`，使用与设计文档在 `docs/`，安装包只放在 GitHub Releases。
 
-## v0.8.0 更新重点
+## v0.10.0 更新重点
 
-- **文本批量生图**：原「AI漫剧工坊」更名为文本批量生图；主导航收成 4 个，其他工具归入「更多工具」。中间剧本、分镜、抽图提示词、导入包仍可导出；漫剧界面拆为独立 `comic-ui.js`。
-- **图库·分镜时间轴**：生成的图片自动按分镜顺序和时长入轨，每镜可查看并选定主图候选，选择结果写回剧集。
-- **角色 TTS 配音**：按角色卡性别、年龄、语气描述自动从 10 个神经语音中选择声线、语速和音高；逐句合成、缓存、量长，自动延长装不下台词的镜头；支持旁白开关、手动声线覆盖与 WAV 混音。使用微软 Edge 线上 TTS，需要网络。
-- **原创音效与 BGM**：新增本地合成器，生成 30 个镜头对应的环境音效和《雾钟夜想》氛围 BGM，剪辑草稿中配音、音效、BGM 独立成轨。
-- **剪映草稿导出**：一键生成 `draft_content.json` / `draft_meta_info.json` / 封面到剪映标准草稿目录，含视频轨、三条音频轨和 21 条字幕。
-- **分层景深导演版**：当前实测项目用本机 BRIA RMBG-1.4 分离前景人物/背景底图，草稿 5 条视频轨（背景慢推、人物视差、流雾、浮尘、暗角），人物与背景使用不同幅度/方向关键帧；每镜淡入淡出，流雾漂移、浮尘下沉。
-- **生图工具扫描与成本路由**：扫描本地 SD WebUI/ComfyUI、元宝桌面端及可用的网页调试窗口，按 `金钱成本 + 墙钟秒数/3600×时间价值` 比较；配置预算与等待上限。支持 SD WebUI、OpenAI 兼容图像 API 与元宝网页 CDP 自动提交。
-- **元宝网页自动提交**：`yuanbao_web.py` 复用已登录 Edge 调试端口，提交/取高清四张候选/下载/本地去水印/写入 `generated_images`。网页调试窗口关闭或未登录时自动降级为不可用。
-- **本地去水印**：纯 NumPy/Pillow 扩散修复，保留原图，清洗版写 `images/clean/`，不调用元宝处理水印。
-- **交接路径可移植**：导出/交接路径保存为项目相对路径，换机器自动解析；旧绝对路径失效时回退到当前项目 `comic/inbox`。
-- 回归：**142 项**测试通过。安装包不再打包大型 GGUF，约 169.5 MB。
+- **应用内动态漫画**：图库页直接打开 540×960 Canvas 2D 实时播放器，支持逐帧字幕与配音同步，并可一键生成 **H.264/AAC MP4**。
+- **动态漫画 v2 动感引擎**：背景、人物、流雾、浮尘、暗角五层缓入缓出旋转、呼吸微动与纵深视差，镜头间 0.45 秒叠化。
+- **项目音乐库**：支持导入 MP3 / WAV / M4A / AAC / FLAC / OGG / OPUS；设为剧集 BGM 后与配音、21 条环境音效一起混入动态漫画。
+- **成片渲染 10×（v3）**：OpenCV warp + 8 workers + 字幕 overlay 缓存 + 直通 YUV；本机实测标准 540×960@30 为 41.94 秒、极速 360×640@24 为 18.79 秒。
+- **补齐 v0.9.0 源码**：软件内真 5 轨自动拆层、日语自动翻译配音、配音引擎 10×、短剧工坊可靠性修复，以及地形 3DGS 2.0 / 速记引擎 3.0 / 独立审查容错 2.0。
+- **回归测试**：204 项测试通过。
 
-## v0.7.1 更新重点（历史）
+## 最新安装包
 
-- **上下文按在场角色裁剪**：导演仍拿紧凑全名册用于选角；演员、旁白、审查模型只获得**本轮在场角色**的速记块（关系只保留同场对，锚点只留同场）。当前《幻想乡梦隙录》实测该块从全量 6,445 字符降到 238 字符（-96.3%），审查提示也复用同一块，去掉重复的完整关系描述与大段角色卡原文。
-- **独立审查模型（reviewer）**：新增独立路由与 JSON 验收关卡。每位演员输出后，审查模型核对导演走向、事件/结局、同场名单、角色设定与前文，判断是否跑题、替别人说话/行动、让名单外角色入场、出戏、泄密或违背连续性；旁白成稿后也会再审一次。未通过会带着具体违规引用和修改意见退回重写（默认重试 1 次）；仍不通过则本轮不提交。章节记录保存 `independent_review` 审核结果，模型中心可单独指定审查模型。
-- **独立路由自动选择**：`routing.reviewer = "auto"` 时，为每位演员选择不同于其演员路由的已配置模型；旁白也选与旁白不同的路由。若只有同一个模型可用，会在记录与界面标明“未执行/跳过的独立审查”，而不会假装通过。可在「模型中心 → 模型分工 → 独立审查模型」指定明确路由。默认开启 `features.independent_review=true`，可用 `generation.review_retries` 调整退回重写次数（0–3）。
+- 文件：[SpinningMist-Setup-0.10.0.exe](https://github.com/qian491/spinningmist/releases/download/v0.10.0/SpinningMist-Setup-0.10.0.exe)
+- 平台：**Windows ARM64**（x64 Windows 需要另行构建）
+- 大小：405,491,560 字节（约 386.7 MiB）
+- SHA-256：`e3a863bccb476044d2b6ff21cc55e221db9b79878a58212fa8eac0c67338b960`
+- 校验：[SHA256SUMS.txt](https://github.com/qian491/spinningmist/releases/download/v0.10.0/SHA256SUMS.txt)
+- 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`；升级/卸载会保留 `backend\projects` 中的作品数据。
+- 安装程序未做商业代码签名，Windows SmartScreen 可能提示；选择“更多信息 → 仍要运行”，或用 `安装包\SHA256SUMS.txt` 核对 SHA-256。
+- 安装包不包含大型 GGUF、私人作品或 API Key。首次启动后可在「模型中心 → 模型下载」下载生成/嵌入模型，或配置 OpenAI 兼容的云端 API。
 
-- **原生角色单卡**：每个角色一个 `characters/<角色名>/character.json`，配 `characters/index.json`；兼容旧的聚合 `characters.json` 镜像。角色演员只读取自己的完整角色卡。
-- **导演选角与人物出场顺序表**：新章节由导演模型从全部候选角色中决定实际出场的 1～`generation.actors_per_round` 人及登场顺序，先输出【人物出场顺序表】，再输出【剧情走向】。事件点名的角色必须入表；演员严格按表依次入戏，剧情分叉沿用本章名单与顺序。旧的缺少顺序表的章节显示为“旧章回填”，非法输出自动回退到加权骰选。
-- **永久删除项目**：项目库的普通项目和归档项目均可永久删除；必须输入完整项目标题确认。生成中或存在排队/归档任务时拒绝删除；删除会清理项目目录、元数据、引擎缓存、任务与临时沙盒，不进入归档。
-- **无模型引导**：全新安装可以没有项目、没有本地模型直接启动；模型中心显示新手引导，可下载 GGUF 后设为当前模型，或直接配置云端 API。缺失模型时的提示直接指向“模型下载”或“云端 API”。
-
-## 功能
-
-
-## 文本批量生图、图库、配音与剪映交付（v0.8.0）
-
-- `comic.py` 负责中间剧本、分批分镜、时值拟合、交接导出与可移植路径；`imagegen.py` 负责工具探测与成本/时间路由。
-- `yuanbao_web.py` 用 CDP 连接用户已登录的元宝网页版；原图以 1152×2048 PNG 下载，四张候选按分镜保存。
-- `watermark.py` 本地去水印，原图保留；`images/clean/` 为选用图库。
-- `dubbing.py` 根据角色卡音色描述自动配声线，21 句对白/旁白实际合成并混成 `audio/mix.wav`；台词过长时扩展镜头，当前时间轴 165.7 秒。
-- `soundtrack.py` 生成原创背景音乐《雾钟夜想》与 30 个分镜匹配的环境音效。
-- `jianying_export.py` 输出剪映标准草稿：30 个镜头、5 条视频层（背景、人物、流雾、浮尘、暗角）、3 条音频轨、21 条字幕。当前个人作品生成的草稿名为「雾中问路-分层景深导演版」。
-- 边界：Edge TTS 需联网；元宝网页自动提交依赖已登录的调试浏览器窗口；自动抠图为本地 BRIA RMBG-1.4 推理，会把灯柱等显著前景一并保留并可残留少量背景边；剪映安装位置与版本需兼容明文草稿格式。
-
-- **速记效率升级**：运行时提示词的关系表改为（P/H/C、T/D/R 只保留代号+数值），大项目实测上下文 13,804→6,445 字符（-53.3%）；导演指示支持在人物代号前加 at 符号来引用角色，发送前自动展开为全名；模型正文仍写全名。新增速记效率测试 3 项。
-
-- **桌面工作台**：资源管理器、多标签页、章节阅读/编辑、设定文件编辑、人物出场顺序表、关系图、长期记忆、时间花费、底部流式现场/控制台/输出面板、命令面板与快捷键。
-- **小说生成**：事件/结局骰子，导演选角并生成候选剧情走向，手动指定骰子，流式显示；未写满目标字数时进行章内剧情分叉续写，写满后开启新章；支持并发编辑安全合并与生成排队。
-- **角色与关系**：角色卡、初始关系（信任/好感/张力）、有向关系、关系矩阵、人物速记表、地形锚点与 3DGS 地形。
-- **模型中心**：本地 GGUF 自动扫描、小模型下载/断点续传、生成与嵌入模型按需启动、记忆向量重建；DeepSeek、OpenAI、硅基流动、通义千问、Kimi、OpenRouter 和自定义 OpenAI 兼容接口；按环节分工与逐角色演员模型。
-- **外部文本导入**：TXT / Markdown / HTML / DOCX 自动分章，导入为新项目或追加。
-- **导出与备份**：Markdown / TXT 导出，项目归档/恢复，收藏、标签、克隆、重命名，以及永久删除。
-
-## 目录结构
+## 仓库结构
 
 ```text
 .
-├─ README.md                         本说明（只在仓库根目录保留 README）
-├─ docs/
-│  ├─ FEATURES.md                    功能说明
-│  ├─ USAGE.md                       运行、模型配置与操作说明
-│  └─ DEVELOPMENT.md                 模块地图、测试与打包
-├─ 源代码/
-│  ├─ novel.py                       CLI / Web 后端入口
-│  ├─ llama_ccp/                     Python 后端与原生 JS/CSS 前端
-│  │  ├─ engine.py / prompts.py / staging.py
-│  │  ├─ comic.py / imagegen.py / dubbing.py
-│  │  ├─ soundtrack.py / watermark.py / yuanbao_web.py / jianying_export.py
-│  │  ├─ config.py / web.py / server.py / model_hub.py
-│  │  └─ web/ide/                    Electron 工作台；comic-ui.js / gallery-ui.js 独立模块
-│  ├─ desktop/                       Electron 主进程、启动画面、图标
-│  ├─ installer/                     Inno Setup 6 安装脚本
-│  ├─ tools/                         模型下载、mock 模型服务等
-│  ├─ tests/                         142 项 unittest
-│  ├─ templates/、examples/           空白模板与示例
-│  └─ engine/cpu/                    随附的 llama.cpp CPU 推理引擎
-└─ 安装包/
-   ├─ SpinningMist-Setup-0.8.0.exe   最新安装包（Windows ARM64，约 161.7 MiB）
-   └─ SHA256SUMS.txt                 安装包校验值
+├─ README.md                         本说明
+├─ docs/                             功能设计、实测记录与使用说明
+├─ 安装包/SHA256SUMS.txt             最新安装包校验值（exe 在 GitHub Releases）
+└─ 源代码/
+   ├─ novel.py                       CLI / Web 后端入口
+   ├─ llama_ccp/                     Python 后端与原生 JS/CSS 前端
+   ├─ desktop/                       Electron 主进程、启动画面、图标
+   ├─ installer/                     Inno Setup 6 安装脚本
+   ├─ tools/                         模型下载、开发工具
+   ├─ tests/                         204 项回归测试
+   ├─ templates/、examples/           空白模板与示例
+   └─ engine/cpu/                    随附的 llama.cpp CPU 推理引擎
 ```
 
-不包含在源码快照里的内容：`models/` 中的大型 GGUF、开发时的 `build/`、`dist/`、运行日志、缓存、API Key、安装版用户项目数据。
+## 主要能力
 
-## 安装包
-
-- 文件：`安装包/SpinningMist-Setup-0.8.0.exe`
-- 平台：**Windows ARM64**（普通 Intel/AMD 的 x64 Windows 需要另行构建 x64 版）
-- 大小：169,545,144 字节
-- SHA-256：`1af9f28718fd39e3a87ab2551413798311222638c8843fdb796cbc3e5c45414d`
-- 校验：`Get-FileHash '.\安装包\SpinningMist-Setup-0.8.0.exe' -Algorithm SHA256`
-- 安装：双击后按提示完成；当前安装程序未做商业代码签名，Windows SmartScreen 可能提示，选择“更多信息 → 仍要运行”。
-- 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`；升级/卸载不会删除 `backend\projects` 中的作品数据。
-- GitHub Release：<https://github.com/qian491/spinningmist/releases/tag/v0.8.0>
-
-安装包不含大型 GGUF、私人项目或 API Key。它已带本地推理引擎，新电脑可以：
-
-1. 打开项目后进入「模型中心 → 模型下载」，下载一个生成模型（首个预设 Qwen2.5 0.5B 约 469 MB，适合试跑）；需要本地长期记忆再下载嵌入模型。
-2. 点模型旁边的「设为生成模型 / 设为向量模型」，引擎路径和模型路径会自动配置好。
-3. 或者在「模型中心 → 云端 API 接口」添加自己的 DeepSeek / OpenAI 兼容接口并填写 Key，再通过「模型分工」把环节改派给云端。只走云端时不需要本地 GGUF。
-
-首次打开项目库可以是空的，直接「新建项目」选择空白模板即可。模型扫描会识别配置目录、项目 `models/`、应用 `models/` 与 `LLAMA_CCP_MODEL_DIRS` 中的 GGUF。
+- **小说续写**：事件/结局骰子、导演选角与人物出场顺序表、演员与旁白独立路由、流式生成、章内剧情分叉续写。
+- **记忆与审查**：角色单卡、人物速记表、长期记忆向量检索、独立审查模型（预算递增重试、截断检测、容错 JSON、fail-closed）。
+- **短剧工坊 2.0**：章节 → 中间剧本 → 分镜/时值 → 英文抽图提示词 → 生图 → 完片质检、字幕、时间轴与交接包。
+- **配音与音乐**：Edge TTS 16 路并发、逐句缓存、自动声线、日语翻译配音、原创音效/BGM、项目音乐库。
+- **动态漫画**：Canvas 2D 实时播放器与 H.264/AAC 成片导出；v3 极速渲染支持标准与极速两档。
+- **剪映与自动拆层**：真实 5 轨分层景深草稿；本地 RMBG-1.4 + SegFormer person 自动拆层，无拆层单轨仅作底层回退。
+- **地形与生图**：全量 18,000 高斯 3DGS 2.0 电影渲染与 WebGL2 查看器；本机 SD WebUI / ComfyUI / 元宝网页 / OpenAI 兼容图像 API 路由。
+- **模型与数据**：本地 GGUF 自动扫描、按需启动、嵌入模型预设、云端 API 多预设、项目库归档/恢复/克隆/永久删除、备份与导出。
 
 ## 从源代码运行
 
-环境：Python 3.13（Windows ARM64）；Web 工作台主要依赖标准库，无需安装第三方 Python 包即可运行测试与多数页面功能。
+环境：Python 3.13（Windows ARM64）；桌面壳需 Node.js 与 Electron 45.8.2 ARM64 运行时。Web 工作台主要使用标准库，动态漫画视频渲染需要 OpenCV。
 
 ```powershell
 cd 源代码
 python -X utf8 novel.py ui --port 8781 --no-open
+python -X utf8 -m unittest discover -s tests -v
 ```
 
-没有项目时在项目库点「新建项目」。也可以在后面加 `--project projects\<作品目录>` 直接打开指定作品。
+没有项目时在项目库点「新建项目」。也可以加 `--project projects\作品目录` 打开指定项目。桌面开发入口为 `start-desktop.cmd` 或 `启动 Spinning Mist.bat`。
 
-```powershell
-python -X utf8 novel.py --help
-python -X utf8 -m unittest discover -s tests
-```
+当前测试 **204 项**全部通过。本机最近一次完整回归：204 tests in 118.861s，OK。
 
-当前测试 **142 项**全部通过。更多说明见 [功能说明](docs/FEATURES.md)、[运行与使用](docs/USAGE.md)、[开发与构建](docs/DEVELOPMENT.md)。
+## 文档
 
-## 关于本地模型与云端 API
+- [短剧工坊 2.0](docs/short-drama-studio-v2.md)
+- [软件内自动拆层](docs/auto-layer-split.md)
+- [配音引擎 10×](docs/dubbing-engine-10x.md) · [日语自动配音](docs/japanese-dubbing-autopilot.md)
+- [音乐库与音视频合成](docs/music-library.md)
+- [动态漫画成片渲染 10×](docs/dynamic-comic-render-10x.md)
+- [Spinning Mist 的数学结构与动态漫画运动方程](docs/spinningmist-mathematical-structure.md)
+- [地形 3DGS 2.0](docs/terrain-3dgs-v2.md) · [速记引擎 3.0](docs/shorthand-engine-v3.md) · [独立审查容错 2.0](docs/review-resilience.md)
+- [历史开发记录](docs/archive/workspace-history.md)
 
-- 随附引擎位于 `源代码/engine/cpu/`（安装版为 `backend/engine/cpu/`）；默认新项目设置用 `../../engine/cpu/llama-server.exe` 相对路径。
-- 新项目空白模板默认模型指向 `../../models/qwen2.5-0.5b-instruct-q4_k_m.gguf` 与 `../../models/bge-small-zh-v1.5-q8_0.gguf`，与下载中心的预设文件名一致。还没下载时启动本地模型会提示去下载，不会崩溃。
-- 旧项目仍保留自己的模型配置。若配置的引擎路径在另一台电脑不存在，会自动使用应用随附引擎；通过扫描设为当前模型时也会把路径修复为实际随附引擎。
-- `examples/` 是测试/演示示例，不代表当前用户作品。
+模型文件、API Key、私人作品数据和运行日志只保存在本机，不进入源码仓库。
 
 ## GitHub
 
 - 仓库：<https://github.com/qian491/spinningmist>
-- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.8.0>
+- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.10.0>
+- 上一版：<https://github.com/qian491/spinningmist/releases/tag/v0.9.0>

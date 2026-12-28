@@ -40,16 +40,19 @@ def parse_review(raw: str) -> dict[str, Any]:
     normalised.  A ``pass=true`` reply that still lists a major violation is
     treated as a rejection so the model cannot contradict its own findings.
     """
-    text = str(raw or "").strip()
+    text = str(raw or "").lstrip("\ufeff\u200b").strip()
     text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
     text = re.sub(r"\s*```$", "", text)
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    start = text.find("{")
+    if start < 0:
         raise ReviewParseError("独立审查模型没有返回 JSON 对象")
     try:
-        data = json.loads(text[start:end + 1])
+        # Decode exactly one JSON value and ignore harmless trailing prose.  The old
+        # ``find("{") .. rfind("}")`` slice broke as soon as the model added a
+        # closing note containing braces, even though the verdict itself was valid.
+        data, _end = json.JSONDecoder().raw_decode(text, start)
     except json.JSONDecodeError as exc:
-        raise ReviewParseError(f"独立审查模型返回的 JSON 无法解析：{exc.msg}") from exc
+        raise ReviewParseError(f"独立审查模型返回的 JSON 无法解析（第 {exc.lineno} 行第 {exc.colno} 列）：{exc.msg}") from exc
     if not isinstance(data, dict):
         raise ReviewParseError("独立审查模型的输出必须是 JSON 对象")
     passed = data.get("pass")

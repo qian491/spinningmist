@@ -428,6 +428,15 @@ def merge_shorthand(base: dict[str, Any], live: dict[str, Any], sandbox: dict[st
         merged_ar["last_total_words"] = int(live_ar.get("last_total_words", 0) or 0) + max(0, delta_words)
         merged_ar["last_round"] = max(int(live_ar.get("last_round", 0) or 0), int(sand_ar.get("last_round", 0) or 0))
     merged["ar"] = merged_ar
+    # T's semantic-beat history is generated-only evidence; merge it alongside
+    # the word-clock AR history without replaying live/manual edits.
+    base_sb, live_sb, sand_sb = base.get("semantic_beats") or {}, live.get("semantic_beats") or {}, sandbox.get("semantic_beats") or {}
+    merged_sb = copy.deepcopy(live_sb)
+    merged_sb["history"] = _dedupe_append(base_sb.get("history"), live_sb.get("history"), sand_sb.get("history"))
+    merged_sb["consumed_history"] = sorted(set(str(x) for x in (base_sb.get("consumed_history") or []) + (live_sb.get("consumed_history") or []) + (sand_sb.get("consumed_history") or [])))[-2000:]
+    merged_sb["last_round"] = max(int(live_sb.get("last_round") or 0), int(sand_sb.get("last_round") or 0))
+    merged_sb["last_updated_at"] = sand_sb.get("last_updated_at") or live_sb.get("last_updated_at")
+    merged["semantic_beats"] = merged_sb
     merged["updated_at"] = sandbox.get("updated_at") or live.get("updated_at")
     return merged, report
 
@@ -446,10 +455,6 @@ def merge_trace(base_text: str, live_text: str, sandbox_text: str) -> str:
         if line and line not in set(live_text.splitlines()):
             out += line + "\n"
     return out
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def sha256_file(path: Path) -> str:

@@ -13,7 +13,6 @@ import json
 import math
 import os
 import re
-import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -50,14 +49,6 @@ def _running_names() -> set[str]:
     except Exception:
         pass
     return names
-
-
-def _which(names: list[str]) -> str | None:
-    for name in names:
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
 
 
 def _installed_app_dirs() -> list[Path]:

@@ -125,7 +125,9 @@ class RelationsTests(unittest.TestCase):
             engine, fake = _make_engine(project)
             initial = {f"{r['a']}|{r['b']}": dict(r) for r in engine.state["relations"]}
             record = engine.step()
-            key = next(iter(initial))
+            # Relationship scoring is now scoped to onstage pairs; the fake relation
+            # model returns the first row in that scoped view.
+            key = next(k for k in initial if set(k.split("|")) == set(record["cast"]))
             row = next(r for r in engine.state["relations"] if f"{r['a']}|{r['b']}" == key)
             self.assertEqual(row["trust"], max(-100, min(100, initial[key]["trust"] - 2)))
             self.assertEqual(row["affinity"], max(-100, min(100, initial[key]["affinity"] + 1)))
@@ -154,6 +156,17 @@ class RelationsTests(unittest.TestCase):
             self.assertGreater(row["tension"], before["tension"])
             self.assertTrue(any(item["round"] == 1 and item["source"] == "heuristic" for item in engine.state["relation_history"]))
             self.assertEqual(len(engine.state["rounds"]), 1)
+
+    def test_relations_fallback_phase_error_is_marked_recoverable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _copy_project(tmp)
+            events: list[dict] = []
+            engine, _ = _make_engine(project, fail_purposes={"relations"}, stream_handler=events.append)
+            engine.step()
+            errors = [event for event in events if event.get("type") == "phase_error"]
+            self.assertTrue(errors)
+            self.assertTrue(all(event.get("recoverable") is True for event in errors))
+            self.assertTrue(any(event.get("type") == "done" for event in events) or engine.state["rounds"])
 
 
 class MemoryTests(unittest.TestCase):
@@ -273,11 +286,11 @@ class WebWorkbenchTests(unittest.TestCase):
         with urllib.request.urlopen(self.base + "/", timeout=10) as response:
             html = response.read().decode("utf-8")
             self.assertIn("Spinning Mist", html)
-            self.assertIn("/static/app.js", html)
-        with urllib.request.urlopen(self.base + "/static/app.js", timeout=10) as response:
+            self.assertIn("/ide/app.js", html)
+        with urllib.request.urlopen(self.base + "/ide/app.js", timeout=10) as response:
             js = response.read().decode("utf-8")
             self.assertIn("EventSource", js)
-            self.assertIn("renderRelations", js)
+            self.assertIn("buildRelationsPane", js)
         _, listing = self._json("/api/projects")
         self.assertEqual([item["id"] for item in listing["projects"]], ["demo"])
         _, detail = self._json("/api/projects/demo")

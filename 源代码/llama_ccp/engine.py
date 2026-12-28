@@ -40,6 +40,7 @@ from .review import ReviewParseError, parse_review, review_feedback, summarize_r
 from .rng import choose_branch, draw_event, fork_rng, pick_cast, roll_outcome, round_rng
 from .terrain import ensure_terrain, load_terrain, terrain_summary
 from . import shorthand as shorthand_mod
+from .shorthand_engine import ShorthandEngine
 from .staging import normalize_stored_order, parse_appearance_order, parse_cast_selection
 
 VERSION = 1
@@ -67,6 +68,9 @@ _PURPOSE_LABELS = {
     "embedding": "向量嵌入（写入）",
     "memory_recall": "向量嵌入（检索）",
 }
+_REVIEW_MIN_TOKENS = 1600
+_REVIEW_RETRY_MAX_TOKENS = 4096
+_REVIEW_FORMAT_ATTEMPTS = 3
 
 
 class EngineError(RuntimeError):
@@ -459,6 +463,8 @@ class NovelEngine:
         *,
         label: str | None = None,
         character: str | None = None,
+        max_tokens: int | None = None,
+        soft_errors: bool = False,
     ) -> str:
         client = self._select_client(purpose, character)
         phase_label = label or _PURPOSE_LABELS.get(purpose, purpose)
@@ -486,15 +492,21 @@ class NovelEngine:
         started = time.perf_counter()
         try:
             client_cfg = getattr(client, "cfg", None) or self.settings["llm"]
-            max_tokens = int(
+            configured_tokens = int(
                 (client_cfg.get("max_tokens") or {}).get(
                     purpose, (self.settings["llm"].get("max_tokens") or {}).get(purpose, 320)
                 )
             )
+            call_max_tokens = int(max_tokens) if max_tokens is not None else configured_tokens
+            if purpose == "reviewer" and max_tokens is None:
+                # A rejection often contains 2–4 long quote/reason/fix objects.
+                # 480 (the legacy default) frequently truncates the JSON mid-string;
+                # never run an independent-review call with a smaller JSON budget.
+                call_max_tokens = max(call_max_tokens, _REVIEW_MIN_TOKENS)
             call_kwargs: dict[str, Any] = {
                 "purpose": purpose,
                 "temperature": self._temperature(purpose, client),
-                "max_tokens": max_tokens,
+                "max_tokens": call_max_tokens,
             }
             if on_token is not None:
                 call_kwargs["on_token"] = on_token
@@ -511,6 +523,7 @@ class NovelEngine:
                     "character": character,
                     "round": self._active_round,
                     "message": str(exc),
+                    "recoverable": bool(soft_errors),
                 }
             )
             raise
@@ -525,8 +538,9 @@ class NovelEngine:
             "round": self._active_round,
             "model": str(getattr(client, "model_name", type(client).__name__)),
             "wall_ms": round(wall_ms, 2),
+            "max_tokens": call_max_tokens,
         }
-        for key in ("prompt_tokens", "completion_tokens", "prompt_ms", "predicted_ms", "tokens_per_second"):
+        for key in ("prompt_tokens", "completion_tokens", "prompt_ms", "predicted_ms", "tokens_per_second", "finish_reason"):
             if metrics.get(key) is not None:
                 entry[key] = metrics[key]
         self._timing_buffer.append(entry)
@@ -613,7 +627,7 @@ class NovelEngine:
                     self._emit(f"角色「{character.name}」已有描写，跳过（加 --force 可重写）")
                     continue
                 self._emit(f"正在为「{character.name}」写角色描写…")
-                messages = build_description_messages(self.project, character, self.generation)
+                messages = build_description_messages(self.project, character, self.generation, shorthand_context=self._shorthand_context_engine().description(character))
                 text = _strip_prose_wrappers(
                     self._call(
                         "description",
@@ -657,13 +671,15 @@ class NovelEngine:
         try:
             if self.settings["features"].get("relations_llm", True):
                 messages = build_relations_messages(
-                    self.project, self.characters, self.state["relations"], record, max_delta
+                    self.project, self.characters, self.state["relations"], record, max_delta,
+                    shorthand_context=self._shorthand_context_engine().relations(record, self.state["relations"]),
                 )
                 raw = self._call(
                     "relations",
                     messages[0]["content"],
                     messages[1]["content"],
                     label="人物关系评估",
+                    soft_errors=True,
                 )
                 deltas = _parse_relations_json(raw, set(lookup.keys()), max_delta)
                 if deltas is None:
@@ -950,7 +966,7 @@ class NovelEngine:
         prior_dialogue: list[dict[str, str]] | None = None,
         shorthand_context: str = "",
     ) -> dict[str, Any]:
-        """Call the independent reviewer model once and parse its structured verdict."""
+        """Call the independent reviewer with bounded, budget-increasing JSON recovery."""
         if not bool((self.settings.get("features") or {}).get("independent_review", True)):
             return {"stage": stage, "status": "skipped", "reason": "feature_disabled"}
         char_name = character.name if character is not None else None
@@ -968,19 +984,81 @@ class NovelEngine:
             shorthand_context=shorthand_context,
         )
         label = (f"独立审查 · {char_name}表演" if char_name else "独立审查 · 旁白正文") + f"（{route}）"
-        raw = self._call("reviewer", messages[0]["content"], messages[1]["content"], label=label, character=char_name)
-        try:
-            review = parse_review(raw)
-        except ReviewParseError as exc:
-            raise EngineError(
-                f"独立审查模型返回了无法解析的结果，本轮尚未保存。{exc}。模型原始输出片段：{raw[:240]}"
-            ) from exc
         client = self._provider_client(route)
+        client_cfg = getattr(client, "cfg", None) or self.settings["llm"]
+        try:
+            configured_budget = int(
+                (client_cfg.get("max_tokens") or {}).get(
+                    "reviewer", (self.settings["llm"].get("max_tokens") or {}).get("reviewer", _REVIEW_MIN_TOKENS)
+                )
+            )
+        except (TypeError, ValueError):
+            configured_budget = _REVIEW_MIN_TOKENS
+        base_budget = max(_REVIEW_MIN_TOKENS, configured_budget)
+        review: dict[str, Any] | None = None
+        raw = ""
+        parse_error: ReviewParseError | None = None
+        finish_reason = ""
+        used_budget = base_budget
+        format_attempt = 1
+        for format_attempt in range(1, _REVIEW_FORMAT_ATTEMPTS + 1):
+            if format_attempt == 1:
+                user_text = messages[1]["content"]
+                attempt_label = label
+                used_budget = base_budget
+            else:
+                # A truncated rejection can never become valid by appending text.  Retry
+                # the same independent verdict with a larger completion budget; if it was
+                # merely malformed, explicitly ask for a compact, strict JSON rewrite.
+                used_budget = max(base_budget, min(_REVIEW_RETRY_MAX_TOKENS, base_budget * (2 ** (format_attempt - 1))))
+                was_truncated = finish_reason.lower() in {"length", "max_tokens", "limit"}
+                problem = (
+                    "上一次输出在结束前被截断（到达 max_tokens 上限）"
+                    if was_truncated else f"上一次输出不是合法 JSON：{parse_error}"
+                )
+                user_text = messages[1]["content"] + (
+                    "\n\n【独立审查格式修复——必须重新输出完整 JSON】\n"
+                    f"{problem}。\n"
+                    "只输出一个合法 JSON 对象，不要 Markdown 代码块、思维过程或任何额外文字。\n"
+                    "为了确保能完整结束：只保留最关键的 1–2 条 violation；quote 不超过30字，"
+                    "reason 与 fix 各不超过50字，不要重复长段落；不要省掉结尾的引号和闭合括号。\n"
+                    "【上一次输出（仅供修复格式，不要照抄其中的错误）】\n" + raw[:1200]
+                )
+                attempt_label = f"{label} · 格式重试 {format_attempt}"
+            raw = self._call(
+                "reviewer", messages[0]["content"], user_text,
+                label=attempt_label, character=char_name, max_tokens=used_budget,
+            )
+            finish_reason = str((getattr(client, "last_metrics", {}) or {}).get("finish_reason") or "")
+            try:
+                review = parse_review(raw)
+                break
+            except ReviewParseError as exc:
+                parse_error = exc
+                if format_attempt < _REVIEW_FORMAT_ATTEMPTS:
+                    cause = "到达 token 上限被截断" if finish_reason.lower() in {"length", "max_tokens", "limit"} else str(exc)[:120]
+                    self._emit(
+                        f"独立审查输出未通过 JSON 校验（{cause}），自动提高预算重试 "
+                        f"（{format_attempt + 1}/{_REVIEW_FORMAT_ATTEMPTS}，{used_budget} → "
+                        f"{max(base_budget, min(_REVIEW_RETRY_MAX_TOKENS, base_budget * (2 ** format_attempt)))} tokens）…"
+                    )
+        if review is None:
+            if finish_reason.lower() in {"length", "max_tokens", "limit"}:
+                reason = "（最终仍因到达 max_tokens 上限而被截断）"
+            else:
+                reason = ""
+            raise EngineError(
+                f"独立审查模型连续 {_REVIEW_FORMAT_ATTEMPTS} 次没有返回可解析的 JSON{reason}，本轮尚未保存。"
+                f"已自动将审查预算从 {base_budget} 提高到 {used_budget} tokens 仍失败；请重试，"
+                "或在模型中心把 reviewer 换成更稳定的模型。"
+                f"最后错误：{parse_error}。模型原始输出片段：{raw[:240]}"
+            ) from parse_error
         return {
             "stage": stage, "status": "passed" if review["approved"] else "rejected",
             "independent": bool(independent), "reviewer_route": route,
             "reviewer_model": str(getattr(client, "model_name", type(client).__name__)),
-            "review": review, **({"actor": char_name} if char_name else {}),
+            "review": review, "review_attempts": format_attempt, "review_budget": used_budget,
+            **({"actor": char_name} if char_name else {}),
         }
 
     def _review_or_raise(self, result: dict[str, Any], *, label: str) -> None:
@@ -1134,6 +1212,11 @@ class NovelEngine:
             self._emit(f"[提示] 地形 3DGS 生成失败，本轮跳过地形注入（不影响正文）：{exc}")
             return None
 
+    def _shorthand_context_engine(self) -> ShorthandEngine:
+        if not isinstance(getattr(self, "shorthand", None), dict):
+            self.shorthand = shorthand_mod.ensure_shorthand(self.project_dir, self.characters, self.state, self.project.title)
+        return ShorthandEngine(self.shorthand)
+
     # ---- shorthand roster / relation notation / word-time AR / terrain bindings ----
     def _shorthand_prepare(self, number: int, cast: list[Any], terrain: dict[str, Any] | None, fork_index: int = 0) -> tuple[str, dict[str, Any] | None]:
         self.shorthand = shorthand_mod.ensure_shorthand(self.project_dir, self.characters, self.state, self.project.title)
@@ -1147,7 +1230,7 @@ class NovelEngine:
             except Exception as exc:
                 self._emit(f"[提示] 地形锚点绑定失败（不影响正文）：{exc}")
         pending = list(self.shorthand.get("pending_events") or [])
-        context = shorthand_mod.compact_prompt_context(self.shorthand, bindings_entry, pending, terrain)
+        context = self._shorthand_context_engine().director(fork=bool(fork_index), cast=cast, bindings=bindings_entry, events=pending, terrain=terrain)
         shorthand_mod.save_shorthand(self.project_dir, self.shorthand, self.project.title)
         return context, bindings_entry
 
@@ -1158,6 +1241,10 @@ class NovelEngine:
                 self.shorthand, self.state.get("relations") or [], max(0, int(delta_words or 0)), int(number),
                 fork_index=(fork_index or None),
             )
+            beat_entry = shorthand_mod.semantic_beat_update(
+                self.shorthand, self.state.get("relations") or [], self.state.get("relation_history") or [],
+                int(number), fork_index=(fork_index or None),
+            )
             applied = shorthand_mod.apply_pending_events(self.shorthand, int(number), fork_index=(fork_index or None))
             shorthand_mod.save_shorthand(self.project_dir, self.shorthand, self.project.title)
             chapter_meta = ((self.shorthand.get("bindings") or {}).get("by_chapter") or {}).get(str(number)) or {}
@@ -1167,13 +1254,14 @@ class NovelEngine:
                 "binding_source": chapter_meta.get("source"),
                 "events_applied": applied,
                 "ar": {"round": int(number), "fork_index": (int(fork_index) if fork_index else None), "delta_words": int(delta_words or 0), "rho": ar_entry.get("rho"), "tau_words": ar_entry.get("tau_words"), "words_before": ar_entry.get("words_before"), "words_after": ar_entry.get("words_after")},
+                "semantic_beats": {"model": beat_entry.get("model"), "round": beat_entry.get("round"), "fork_index": beat_entry.get("fork_index"), "beats": [{"pair": b.get("pair"), "edge": b.get("edge"), "before": b.get("before"), "after": b.get("after"), "delta": b.get("delta"), "tags": b.get("tags"), "reason": b.get("reason")} for b in beat_entry.get("beats") or []], "held": len(beat_entry.get("held") or [])},
                 "notation_hash": shorthand_mod.notation_hash(self.shorthand),
             }
             record["shorthand"] = summary
             self._save_state()
             return summary
         except Exception as exc:
-            self._emit(f"[提示] 速记表 AR/事件更新失败（不影响正文）：{exc}")
+            self._emit(f"[提示] 速记表 AR/语义节拍/事件更新失败（不影响正文）：{exc}")
             return None
 
     # ---- author-specified relationship deltas (manual guidance) -----------
@@ -1431,7 +1519,7 @@ class NovelEngine:
                 rolls[:] = [entry for entry in rolls if entry.get("kind") != "cast"]
                 rolls.append({"kind": "cast_order", "label": "导演排定人物出场顺序", "notation": "导演", "result": " → ".join(item.name for item in cast), "source": "director"})
             self._emit("人物出场顺序表（导演）：" + " → ".join(f"{row['order']}.{row['name']}" for row in appearance_order.get("entries", [])))
-            cast_shorthand_context = shorthand_mod.compact_prompt_context(self.shorthand, bindings_entry, focus_names=[item.name for item in cast])
+            cast_shorthand_context = self._shorthand_context_engine().cast(cast, bindings_entry)
             try:
                 chosen_index, direction, branch_log = choose_branch(rng, options, overrides.get("branch"))
             except ValueError as exc:
@@ -1451,7 +1539,7 @@ class NovelEngine:
                 text, review_info = self._actor_turn(
                     character, cast, history, category, event, outcome, direction, dialogue, note, memories,
                     relation_directives=relation_directives, terrain_context=terrain_context,
-                    shorthand_context=cast_shorthand_context,
+                    shorthand_context=self._shorthand_context_engine().actor(character, cast, bindings_entry),
                 )
                 dialogue.append({"character": character.name, "text": text})
                 review_items.append(review_info)
@@ -1603,7 +1691,7 @@ class NovelEngine:
                 f"第 {number} 章尚未写满 {target} 字（当前 {current_chars} 字）· 开始剧情分叉 {fork_index}，新字数只续入本章…"
             )
             options, _appearance_order, _selected_cast = self._plan_options(cast, history, category, event, outcome, note, number, fork_context=fork_context, relation_directives=relation_directives, terrain_context=terrain_context, shorthand_context=shorthand_context)
-            cast_shorthand_context = shorthand_mod.compact_prompt_context(self.shorthand, bindings_entry, focus_names=[item.name for item in cast])
+            cast_shorthand_context = self._shorthand_context_engine().cast(cast, bindings_entry)
             try:
                 chosen_index, direction, branch_log = choose_branch(rng, options, branch_override)
             except ValueError as exc:
@@ -1637,7 +1725,7 @@ class NovelEngine:
                     fork_context=fork_context,
                     relation_directives=relation_directives,
                     terrain_context=terrain_context,
-                    shorthand_context=cast_shorthand_context,
+                    shorthand_context=self._shorthand_context_engine().actor(character, cast, bindings_entry),
                 )
                 dialogue.append({"character": character.name, "text": text})
                 review_items.append(review_info)
@@ -1748,7 +1836,7 @@ class NovelEngine:
                 oldest = pending[0]
                 self._emit(f"正在把第 {oldest['number']} 章并入前情提要…")
                 try:
-                    messages = build_summary_messages(self.project, self.state["summary"], oldest, self.generation)
+                    messages = build_summary_messages(self.project, self.state["summary"], oldest, self.generation, shorthand_context=self._shorthand_context_engine().summary(oldest))
                     summary = self._call(
                         "summary",
                         messages[0]["content"],

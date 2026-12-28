@@ -167,8 +167,10 @@ class ShorthandRosterNotationTests(unittest.TestCase):
             for code in ("P", "H", "C"):
                 expected = round(rho * before_sym["L|S"][code] + (1 - rho) * obs_ls[code])
                 self.assertEqual(ledger["symmetric"]["L|S"][code], expected)
-            expected_t = round(rho * before_t["L>S"] + (1 - rho) * obs_ls["T"])
-            self.assertEqual(ledger["directed"]["L>S"]["T"], expected_t)
+            # T no longer uses the word-time AR model: without a semantic beat it is unchanged.
+            self.assertEqual(ledger["directed"]["L>S"]["T"], before_t["L>S"])
+            self.assertEqual(hist["scope"], ["P", "H", "C"])
+            self.assertTrue(hist["directed_T_unchanged"])
             self.assertEqual(ledger["directed"]["L>S"]["D"], 33, "damage accumulates and is not decayed by AR")
             self.assertTrue(ledger["directed"]["L>G"]["killed"], "kill is one-shot and not decayed by AR")
             self.assertEqual(hist["words_before"], 0)
@@ -191,6 +193,40 @@ class ShorthandRosterNotationTests(unittest.TestCase):
             h_big = sm.ar_update(ledger2, relations, 5000, 3)
             self.assertLess(h_big["rho"], 0.01)
             self.assertEqual(ledger2["symmetric"]["L|S"], {k: obs_ls[k] for k in ("P", "H", "C")})
+
+    def test_semantic_beats_replace_t_ar_and_are_event_driven(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, project = _copy_example(tmp)
+            ledger = sm.ensure_shorthand(project)
+            before_t = {k: v["T"] for k, v in ledger["directed"].items()}
+            relations = [{"a": "林雾", "b": "沈砚", "trust": 60, "affinity": 80, "tension": 20}]
+            # Even a huge word delta cannot move T or change P/H/C through the T path.
+            sm.ar_update(ledger, relations, 5000, 2)
+            self.assertEqual({k: v["T"] for k, v in ledger["directed"].items()}, before_t)
+            before_sym = {k: dict(v) for k, v in ledger["symmetric"].items()}
+            hist = [{"round": 2, "key": "林雾|沈砚", "deltas": {"trust": 6, "affinity": 4, "tension": -2}, "reason": "两人配合默契，彼此更信任", "source": "model"}]
+            beat = sm.semantic_beat_update(ledger, relations, hist, 2)
+            self.assertFalse(beat["word_clock_dependent"])
+            self.assertEqual(len(beat["beats"]), 2)  # both directions L>S and S>L
+            self.assertEqual(ledger["directed"]["L>S"]["T"], before_t["L>S"] + 5)
+            self.assertEqual(ledger["directed"]["S>L"]["T"], before_t["S>L"] + 5)
+            self.assertTrue(any("信任/好感升温" in t for t in beat["beats"][0]["tags"]))
+            self.assertIn("配合", beat["beats"][0]["reason"])
+            self.assertEqual(ledger["symmetric"], before_sym)
+            # Re-finalizing the same round/fork must not apply the same evidence twice.
+            sm.semantic_beat_update(ledger, relations, hist, 2)
+            self.assertEqual(ledger["directed"]["L>S"]["T"], before_t["L>S"] + 5)
+            # Zero added words does not block a new semantic beat; the beat itself is the clock.
+            second = sm.semantic_beat_update(ledger, relations, hist + [{"round": 3, "key": "林雾|沈砚", "deltas": {"trust": -6, "affinity": -4, "tension": 2}, "reason": "争执后冷淡疏远", "source": "model"}], 3)
+            self.assertEqual(second["beats"][0]["delta"], -5)
+            self.assertEqual(ledger["directed"]["L>S"]["T"], before_t["L>S"])
+            # A tension-only beat is held, not converted into affection change.
+            held = sm.semantic_beat_update(ledger, relations, hist + [{"round": 4, "key": "林雾|沈砚", "deltas": {"tension": 5}, "reason": "气氛紧绷"}], 4)
+            self.assertFalse(held["beats"]); self.assertTrue(held["held"])
+            self.assertEqual(ledger["directed"]["L>S"]["T"], before_t["L>S"])
+            md = sm.render_markdown(ledger)
+            self.assertIn("T 信任/好感 · 语义节拍", md)
+            self.assertIn("不再使用字数", md)
 
     def test_terrain_anchor_bindings_and_prompt_context(self):
         with tempfile.TemporaryDirectory() as tmp:

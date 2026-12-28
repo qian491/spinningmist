@@ -49,6 +49,28 @@ class ComicPipelineTests(unittest.TestCase):
         engine.step("测试章节")
         self.assertTrue(engine.state["rounds"])
 
+    def test_handoff_dir_accepts_explorer_copy_as_path_quotes(self):
+        self.assertEqual(comic.clean_handoff_dir('  "D:\\AI 漫剧\\收件箱 (4)"  '), r"D:\AI 漫剧\收件箱 (4)")
+        self.assertEqual(comic.clean_handoff_dir("“D:\\AI 漫剧\\收件箱”"), r"D:\AI 漫剧\收件箱")
+        self.assertEqual(comic.clean_handoff_dir("\ufeffD:\\AI 漫剧\\收件箱\u200b"), r"D:\AI 漫剧\收件箱")
+        self._make_chapter()
+        target = self.root / "交接 收件箱 (4)" / "AI漫画"
+        quoted = f'  "{target}"  '
+        result = self._json("/api/projects/demo/comic/pipeline", "POST", {
+            "chapters": [1], "target_duration": 30, "art_style": "日系动画电影感",
+            "aspect_ratio": "9:16", "handoff_dir": quoted,
+        })
+        self.assertEqual(Path(result["episode"]["exports"]["handoff_dir"]), target.resolve())
+        self.assertTrue((target / "script.md").is_file())
+        self.assertTrue((target / "storyboard.csv").is_file())
+        self.assertTrue((target / "prompts_jimeng.txt").is_file())
+        # Re-export with Chinese quotes and whitespace from a copied chat/path string.
+        exported = self._json("/api/projects/demo/comic/export", "POST", {
+            "episode_id": result["episode"]["id"], "handoff_dir": f"“{target}” ",
+        })
+        self.assertEqual(Path(exported["handoff"]["dir"]), target.resolve())
+        self.assertTrue((target / "storyboard.csv").is_file())
+
     def test_pipeline_creates_script_shots_prompts_and_handoff_files(self):
         self._make_chapter()
         before = (self.project / "novel.md").read_text(encoding="utf-8")
@@ -59,7 +81,8 @@ class ComicPipelineTests(unittest.TestCase):
         self.assertEqual(ep["script"]["scenes"][0]["beats"][1]["type"], "dialogue")
         self.assertEqual(len(ep["storyboard"]["shots"]), 2)
         self.assertEqual(ep["storyboard"]["total_duration"], 30.0)
-        self.assertIn("黑发少女", ep["storyboard"]["shots"][0]["image_prompt"])
+        self.assertIn("Black-haired girl", ep["storyboard"]["shots"][0]["image_prompt"])
+        self.assertIsNone(__import__("re").search(r"[\u3400-\u9fff]", ep["storyboard"]["shots"][0]["image_prompt"] + ep["storyboard"]["shots"][0]["negative_prompt"]))
         self.assertTrue(ep["storyboard"]["shots"][0]["negative_prompt"])
         # 导出文件写入稳定交接目录
         self.assertEqual(ep["exports"]["handoff_dir"], "comic/inbox")
@@ -131,6 +154,11 @@ class ComicPipelineTests(unittest.TestCase):
         self.assertEqual(board["aspect_ratio"], "16:9")
         with self.assertRaises(comic.ComicError):
             comic.normalize_shots({"shots": []}, default_title="x", options={})
+        with self.assertRaises(comic.ComicError):
+            comic.normalize_shots({"shots": [{"image_prompt": "钟楼夜景，少女仰望"}]}, default_title="x", options={}, require_english=True)
+        english = comic.normalize_shots({"shots": [{"image_prompt": "A girl looking up at a clock tower at night"}]}, default_title="x", options={}, require_english=True)
+        self.assertIn("low resolution", english["shots"][0]["negative_prompt"])
+        self.assertIn("English only", " ".join(m["content"] for m in comic.shots_llm_messages(__import__("types").SimpleNamespace(title="x"), {"script": {"scenes": []}, "options": {}})))
 
     def test_scene_batches_are_bounded_and_durations_fit_target(self):
         ep = {"script": {"scenes": [

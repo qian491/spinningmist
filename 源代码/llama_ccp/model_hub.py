@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import shutil
 import threading
 import time
 import urllib.error
@@ -270,17 +268,6 @@ def sanitize_provider(name: str, profile: dict[str, Any]) -> dict[str, Any]:
         "note": profile.get("note") or preset.get("note") or "",
         "is_preset": name in PROVIDER_PRESETS,
     }
-
-
-def _hash_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while True:
-            block = handle.read(4 * 1024 * 1024)
-            if not block:
-                break
-            digest.update(block)
-    return digest.hexdigest()
 
 
 class ModelDownloadJob:

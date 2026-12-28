@@ -88,7 +88,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
             "summary": 320,
             "description": 300,
             "relations": 360,
-            "reviewer": 480,
+            "reviewer": 1600,
             "comic": 4096,
         },
     },

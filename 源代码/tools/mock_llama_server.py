@@ -162,6 +162,11 @@ def _description_reply(user: str) -> str:
 def _relations_reply(user: str) -> str:
     pairs = re.findall(r"^- ([^|\n]+)\|([^：\n]+)：trust=", user, flags=re.MULTILINE)
     if not pairs:
+        # Shorthand-engine relation analyst input: codes plus t/a/x values.
+        roster = dict(re.findall(r"([A-Z]{1,3})=([^\s；]+)", user.split("【关系评估速记", 1)[-1].split("输出仍须", 1)[0]))
+        for a, b in re.findall(r"^([A-Z]{1,3})\|([A-Z]{1,3}) t-?\d+ a-?\d+ x-?\d+", user, flags=re.MULTILINE):
+            if a in roster and b in roster: pairs.append((roster[a], roster[b]))
+    if not pairs:
         return "{}"
     payload = {}
     for index, (a, b) in enumerate(pairs):

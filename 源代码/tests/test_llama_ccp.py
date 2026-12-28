@@ -112,9 +112,14 @@ class FakeLLM:
             return self._out(f"浓缩前情第{self.summary_calls}版：截至第{number}章，线索指向钟楼。", on_token)
         if purpose == "relations":
             match = re.search(r"^- ([^|\n]+)\|([^：\n]+)：trust=", user, re.M)
-            if not match:
+            short = re.search(r"^([A-Z]{1,3})\|([A-Z]{1,3}) t-?\d+ a-?\d+ x-?\d+", user, re.M)
+            if short:
+                roster = dict(re.findall(r"([A-Z]{1,3})=([^\s；]+)", user.split("【关系评估速记", 1)[-1].split("输出仍须", 1)[0]))
+                key = f"{roster.get(short.group(1), short.group(1))}|{roster.get(short.group(2), short.group(2))}"
+            elif match:
+                key = f"{match.group(1)}|{match.group(2)}"
+            else:
                 return self._out("{}", on_token)
-            key = f"{match.group(1)}|{match.group(2)}"
             return self._out(
                 json.dumps({key: {"trust": -2, "affinity": 1, "tension": 3, "reason": "测试关系变化"}}, ensure_ascii=False),
                 on_token,
@@ -136,11 +141,11 @@ class FakeLLM:
                                                                   {"id": "B01-02", "type": "dialogue", "character": name, "text": "这钟声不对。", "emotion": "压低声音"}]}],
                 }
             else:
-                payload = {"title": "测试漫剧", "art_style": "日系动画电影感", "aspect_ratio": "9:16", "negative_prompt": "模糊，水印",
+                payload = {"title": "测试漫剧", "art_style": "日系动画电影感", "aspect_ratio": "9:16", "negative_prompt": "blurry, watermark",
                            "shots": [{"id": "SH001", "scene_id": "S01", "duration": 3, "shot_size": "中景", "camera": "缓慢推近",
-                                      "characters": [name], "action": "主角抬头望向钟楼", "dialogue": "这钟声不对。", "speaker": name, "narration": "", "sfx": "钟声", "image_prompt": "黑发少女站在钟楼下抬头望去，深蓝长外套，夜晚，日系动画电影感，电影构图"},
+                                      "characters": [name], "action": "主角抬头望向钟楼", "dialogue": "这钟声不对。", "speaker": name, "narration": "", "sfx": "钟声", "image_prompt": "Black-haired girl looking up at the clock tower, deep blue long coat, night, Japanese anime film style, cinematic composition"},
                                      {"id": "SH002", "scene_id": "S01", "duration": 2.5, "shot_size": "特写", "camera": "静止",
-                                      "characters": [name], "action": "主角眼神变得警惕", "dialogue": "", "speaker": "", "narration": "钟楼里藏着秘密", "sfx": "风声", "image_prompt": "黑发少女特写，深蓝长外套，神情警惕，夜晚钟楼背景，日系动画电影感"}]}
+                                      "characters": [name], "action": "主角眼神变得警惕", "dialogue": "", "speaker": "", "narration": "钟楼里藏着秘密", "sfx": "风声", "image_prompt": "Close-up of a black-haired girl, deep blue long coat, wary expression, clock tower at night, Japanese anime film style"}]}
             return self._out(json.dumps(payload, ensure_ascii=False), on_token)
         raise AssertionError(f"unexpected purpose: {purpose}")
 

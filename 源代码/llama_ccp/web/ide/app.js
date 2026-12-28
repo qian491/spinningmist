@@ -99,10 +99,10 @@ const IDE = {
   modelsPoll: null,
   runtimeModels: { data: null, loading: false, error: "", poll: null },
   localModels: { data: null, loading: false, error: "", busy: null },
-  terrain: { data: null, loading: false, error: "", target: null, yaw: 0.65, pitch: 0.32, inspection: null, inspecting: false, inspectMode: "text", realigning: false },
+  terrain: { data: null, loading: false, error: "", target: null, yaw: 0.62, pitch: 0.16, distance: 3.05, targetY: 0.34, autoRotate: false, viewPreset: "wide", cloud: null, cloudTarget: null, inspection: null, inspecting: false, inspectMode: "text", realigning: false },
   shorthand: { data: null, loading: false, error: "", notationText: "", eventsText: "", busy: false },
-  comic: { data: null, loading: false, busy: false, error: "", chapters: "", artStyle: "日系动画电影感，清透光影，精致线条，统一角色设定，电影构图", aspect: "9:16", duration: 60, brief: "", handoffDir: "", imagePlan: null, imageBusy: false, timeValue: 20, budget: 0, maxWait: 0 },
-  gallery: { selectedShotId: null, scrollLeft: 0, dubbingBusy: false, error: "", voiceOverrides: {}, includeNarration: true, forceVoice: false, viewMode: "clean", jianyingBusy: false, jianyingResult: null },
+  comic: comicDefaultState(),
+  gallery: { selectedShotId: null, scrollLeft: 0, dubbingBusy: false, error: "", voiceOverrides: {}, includeNarration: true, forceVoice: false, viewMode: "clean", jianyingBusy: false, layerBusy: false, jianyingResult: null, dubLanguage: "zh", dubLanguageTouched: false },
 };
 
 async function api(path, options = {}) {
@@ -419,7 +419,11 @@ async function loadProject(pid, { resetTabs = false, silent = false } = {}) {
     if (!IDE.tabs.length) addWelcomeTab(true);
   }
   if (!IDE.activeView) IDE.activeView = "explorer";
-  if (switching) { resetStreamLog(); IDE.activePhase = null; }
+  if (switching) {
+    resetStreamLog(); IDE.activePhase = null; resetComicWorkspaceState();
+    terrainStopAutoLoop();
+    Object.assign(IDE.terrain, { data: null, cloud: null, cloudTarget: null, target: null, error: "", loading: false, inspection: null, yaw: 0.62, pitch: 0.16, distance: 3.05, targetY: 0.34, autoRotate: false, viewPreset: "wide" });
+  }
   syncGenerationState();
   renderEverything();
   restoreGenerationJobs(pid);
@@ -504,7 +508,7 @@ function addSpecialTab(kind, activate = true) {
     models: { title: "模型中心", icon: "cpu", iconCls: "icon-models" },
     terrain: { title: "地形 3DGS", icon: "terrain", iconCls: "icon-terrain" },
     shorthand: { title: "人物速记", icon: "hash", iconCls: "icon-shorthand" },
-    comic: { title: "文本批量生图", icon: "terrain", iconCls: "icon-terrain" },
+    comic: { title: "短剧工坊", icon: "terrain", iconCls: "icon-terrain" },
     gallery: { title: "图库 · 配音", icon: "folder", iconCls: "icon-book" },
   }[kind];
   let tab = IDE.tabs.find((item) => item.id === kind);
@@ -626,7 +630,7 @@ function renderBreadcrumbs(tab) {
   else if (tab.kind === "models") add("模型中心", "cpu");
   else if (tab.kind === "terrain") add("地形 3DGS", "terrain");
   else if (tab.kind === "shorthand") add("人物速记", "hash");
-  else if (tab.kind === "comic") add("文本批量生图", "terrain");
+  else if (tab.kind === "comic") add("短剧工坊", "terrain");
   else if (tab.kind === "gallery") add("图库 · 时间轴与配音", "folder");
 }
 
@@ -657,6 +661,7 @@ function renderActiveEditor() {
   else if (tab.kind === "terrain") {
     pane = buildTerrainPane();
     if (!IDE.terrain.data && !IDE.terrain.loading) ensureTerrain();
+    else if (IDE.terrain.data) scheduleTerrainDraw();
   }
   else if (tab.kind === "shorthand") {
     pane = buildShorthandPane();
@@ -812,7 +817,7 @@ function buildWelcomePane() {
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => openSpecialTab("relations", true) }, icon("network"), "关系图"),
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => openSpecialTab("memory", true) }, icon("db"), "长期记忆"),
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => openSpecialTab("timing", true) }, icon("clock"), "时间花费"),
-      h("button", { type: "button", class: "vsc-btn small secondary", onclick: openComicWorkbench }, icon("terrain"), "文本批量生图"),
+      h("button", { type: "button", class: "vsc-btn small secondary", onclick: openComicWorkbench }, icon("terrain"), "短剧工坊"),
     );
     right.appendChild(quick);
   } else {
@@ -1341,7 +1346,7 @@ function renderActivityBar() {
 
 function renderSidebar() {
   updateLayoutClasses();
-  const titles = { explorer: "资源管理器", write: "创作控制", library: "项目库", search: "搜索", relations: "关系图", memory: "长期记忆", timing: "时间花费", models: "模型中心", terrain: "地形 3DGS", shorthand: "人物速记", comic: "文本批量生图", settings: "设定" };
+  const titles = { explorer: "资源管理器", write: "创作控制", library: "项目库", search: "搜索", relations: "关系图", memory: "长期记忆", timing: "时间花费", models: "模型中心", terrain: "地形 3DGS", shorthand: "人物速记", comic: "短剧工坊", settings: "设定" };
   $("#sidebar-title").textContent = titles[IDE.activeView] || "资源管理器";
   const actions = $("#sidebar-actions");
   actions.replaceChildren();
@@ -2561,8 +2566,24 @@ function terrainTargetChapter() {
   return (detail.rounds || []).length + 1;
 }
 
+async function terrainFetchCloud(target, terrain) {
+  const pid = IDE.pid;
+  if (!pid || !terrain || !window.TerrainVisual) return null;
+  try {
+    const response = await fetch(`/api/projects/${encodeURIComponent(pid)}/terrain/${target}/ply`);
+    if (!response.ok) return null;
+    const buffer = await response.arrayBuffer();
+    if (IDE.pid !== pid) return null;
+    return TerrainVisual.parsePly(buffer, terrain);
+  } catch (err) {
+    console.warn("读取全量 3DGS PLY 失败，使用内嵌预览:", err);
+    return null;
+  }
+}
+
 async function ensureTerrain(force = false) {
-  if (!IDE.pid) return;
+  const pid = IDE.pid;
+  if (!pid) return;
   const target = terrainTargetChapter();
   if (IDE.terrain.data && Number(IDE.terrain.data.target_chapter) === target && !force) { scheduleTerrainDraw(); return; }
   if (IDE.terrain.loading) return;
@@ -2571,23 +2592,69 @@ async function ensureTerrain(force = false) {
   if (activeTab()?.kind === "terrain") renderActiveEditor();
   try {
     const [terrainData, inspectionData] = await Promise.all([
-      api(`/api/projects/${encodeURIComponent(IDE.pid)}/terrain/${target}`),
-      api(`/api/projects/${encodeURIComponent(IDE.pid)}/terrain/${target}/inspect`).catch(() => ({ report: null })),
+      api(`/api/projects/${encodeURIComponent(pid)}/terrain/${target}`),
+      api(`/api/projects/${encodeURIComponent(pid)}/terrain/${target}/inspect`).catch(() => ({ report: null })),
     ]);
+    if (IDE.pid !== pid) return;
+    const cloud = await terrainFetchCloud(target, terrainData.terrain);
+    if (IDE.pid !== pid) return;
     IDE.terrain.data = terrainData;
     IDE.terrain.inspection = inspectionData && inspectionData.report ? inspectionData.report : null;
     IDE.terrain.target = target;
-  } catch (err) { IDE.terrain.error = err.message; }
-  IDE.terrain.loading = false;
+    IDE.terrain.cloud = cloud;
+    IDE.terrain.cloudTarget = target;
+  } catch (err) { if (IDE.pid === pid) IDE.terrain.error = err.message; }
+  finally { if (IDE.pid === pid) IDE.terrain.loading = false; }
+  if (IDE.pid !== pid) return;
   if (activeTab()?.kind === "terrain") renderActiveEditor();
   if (IDE.activeView === "terrain") renderSidebar();
   scheduleTerrainDraw();
 }
 
+let terrainAutoRaf = 0, terrainAutoLast = 0;
+function terrainStopAutoLoop() {
+  if (terrainAutoRaf) cancelAnimationFrame(terrainAutoRaf);
+  terrainAutoRaf = 0; terrainAutoLast = 0;
+}
+function terrainEnsureAutoLoop() {
+  if (!IDE.terrain.autoRotate || terrainAutoRaf || activeTab()?.kind !== "terrain") return;
+  terrainAutoLast = performance.now();
+  const tick = (now) => {
+    if (!IDE.terrain.autoRotate || activeTab()?.kind !== "terrain") { terrainAutoRaf = 0; return; }
+    const dt = Math.min(0.06, Math.max(0, (now - terrainAutoLast) / 1000));
+    terrainAutoLast = now;
+    IDE.terrain.yaw += dt * 0.11;
+    IDE.terrain.viewPreset = "free";
+    terrainSyncViewButtons();
+    const canvas = $("#terrain-canvas");
+    if (canvas && IDE.terrain.data && IDE.terrain.data.terrain) drawTerrainPreview(canvas, IDE.terrain.data.terrain);
+    terrainAutoRaf = requestAnimationFrame(tick);
+  };
+  terrainAutoRaf = requestAnimationFrame(tick);
+}
+function terrainSyncViewButtons() {
+  $$(".terrain-view-btn[data-preset]").forEach((button) => button.classList.toggle("active", button.dataset.preset === IDE.terrain.viewPreset));
+  const autoButton = $("#terrain-auto-rotate");
+  if (autoButton) { autoButton.classList.toggle("active", Boolean(IDE.terrain.autoRotate)); autoButton.textContent = IDE.terrain.autoRotate ? "暂停环绕" : "自动巡游"; }
+}
+function terrainApplyPreset(name) {
+  const preset = window.TerrainVisual?.PRESETS?.[name];
+  if (!preset) return;
+  Object.assign(IDE.terrain, { yaw: preset.yaw, pitch: preset.pitch, distance: preset.distance, targetY: preset.targetY, viewPreset: name });
+  renderActiveEditor();
+  scheduleTerrainDraw();
+}
+function terrainToggleAutoRotate() {
+  IDE.terrain.autoRotate = !IDE.terrain.autoRotate;
+  if (!IDE.terrain.autoRotate) terrainStopAutoLoop();
+  renderActiveEditor();
+  scheduleTerrainDraw();
+}
 function scheduleTerrainDraw() {
   requestAnimationFrame(() => {
     const canvas = $("#terrain-canvas");
-    if (canvas && IDE.terrain.data) drawTerrainPreview(canvas, IDE.terrain.data.terrain);
+    if (canvas && IDE.terrain.data && IDE.terrain.data.terrain) drawTerrainPreview(canvas, IDE.terrain.data.terrain);
+    if (IDE.terrain.autoRotate && activeTab()?.kind === "terrain") terrainEnsureAutoLoop();
   });
 }
 
@@ -2597,10 +2664,13 @@ async function rerollTerrain() {
   IDE.terrain.loading = true;
   if (activeTab()?.kind === "terrain") renderActiveEditor();
   try {
-    IDE.terrain.data = await api(`/api/projects/${encodeURIComponent(IDE.pid)}/terrain/${target}/roll`, { method: "POST", body: {} });
+    const rolled = await api(`/api/projects/${encodeURIComponent(IDE.pid)}/terrain/${target}/roll`, { method: "POST", body: {} });
+    const cloud = await terrainFetchCloud(target, rolled.terrain);
+    IDE.terrain.data = rolled;
+    IDE.terrain.cloud = cloud; IDE.terrain.cloudTarget = target;
     IDE.terrain.inspection = null;
     IDE.terrain.target = target; IDE.terrain.error = "";
-    toast(`已用骰子重新生成地形：《${IDE.terrain.data.terrain.name}》`, "success");
+    toast(`已用骰子重新生成地形：《${rolled.terrain.name}》· ${rolled.terrain.gaussians.toLocaleString()} 高斯全量重渲`, "success");
   } catch (err) { toast("重新掷地形失败：" + err.message, "error"); }
   IDE.terrain.loading = false;
   if (activeTab()?.kind === "terrain") renderActiveEditor();
@@ -2720,44 +2790,10 @@ function terrainRealignmentNode(terrain) {
 }
 
 function drawTerrainPreview(canvas, terrain) {
-  const points = (terrain && terrain.preview) || [];
-  if (!points.length) return;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = Math.max(320, canvas.clientWidth || 880), h = 380;
-  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, "#0b1622"); bg.addColorStop(0.55, "#142435"); bg.addColorStop(1, "#090f17");
-  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-  // horizon glow
-  const glow = ctx.createRadialGradient(w * 0.56, h * 0.42, 4, w * 0.56, h * 0.42, w * 0.42);
-  glow.addColorStop(0, "rgba(120, 180, 220, .22)"); glow.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = glow; ctx.fillRect(0, 0, w, h);
-  const yaw = IDE.terrain.yaw, pitch = IDE.terrain.pitch;
-  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const scale = Math.min(w, h) * 0.43;
-  const projected = points.map((p) => {
-    let x = p.x * cy - p.z * sy;
-    let z = p.x * sy + p.z * cy;
-    let y = p.y * cp - z * sp;
-    z = p.y * sp + z * cp;
-    const depth = 1.18 - z * 0.26;
-    return { sx: w / 2 + x * scale / depth, sy: h * 0.58 - y * scale / depth, depth: z, r: p.r, g: p.g, b: p.b, s: p.s, o: p.o };
-  }).sort((a, b) => a.depth - b.depth);
-  for (const p of projected) {
-    const radius = Math.max(1.6, p.s * scale * 2.4 / (1.3 - p.depth * 0.25));
-    const alpha = Math.max(0.08, Math.min(0.95, p.o * (1 - Math.max(0, p.depth) * 0.35)));
-    const g = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, radius * 2);
-    g.addColorStop(0, `rgba(${Math.round(p.r * 255)},${Math.round(p.g * 255)},${Math.round(p.b * 255)},${alpha})`);
-    g.addColorStop(0.55, `rgba(${Math.round(p.r * 255)},${Math.round(p.g * 255)},${Math.round(p.b * 255)},${alpha * 0.45})`);
-    g.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(p.sx, p.sy, radius * 2, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.fillStyle = "rgba(220,235,250,.65)"; ctx.font = "11px Consolas, monospace";
-  ctx.fillText(`3DGS procedural preview · ${terrain.gaussians} gaussians · rollout ${terrain.rolls?.[0]?.notation || ""}=${terrain.chosen_index}`, 12, h - 12);
-  ctx.fillText("拖动旋转视角", w - 92, h - 12);
+  if (!canvas || !terrain || !window.TerrainVisual) return;
+  let cloud = IDE.terrain.cloud;
+  if (!cloud || cloud.id !== terrain.id) cloud = TerrainVisual.previewCloud(terrain);
+  TerrainVisual.render(canvas, IDE.terrain, terrain, cloud);
 }
 
 function buildTerrainSidebar() {
@@ -2801,7 +2837,7 @@ function buildTerrainPane() {
   const data = state.data;
   const terrain = data && data.terrain;
   wrap.appendChild(h("div", { class: "special-head" },
-    h("div", {}, h("h2", { text: "地形 3DGS" }), h("p", { text: "由上一章文本与骰子生成地形，并把摘要与人物锚点注入正文。" })),
+    h("div", {}, h("h2", { text: "地形 3DGS" }), h("p", { text: "全量 PLY 协方差高斯实时渲染；骰子决定地貌与天时，摘要与人物锚点继续注入正文。" })),
     h("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
       h("button", { type: "button", class: "vsc-btn small secondary", onclick: () => ensureTerrain(true) }, icon("refresh"), "刷新"),
       h("button", { type: "button", class: "vsc-btn small secondary", disabled: state.loading, onclick: () => rerollTerrain() }, icon("play"), "重新掷地形"),
@@ -2812,22 +2848,44 @@ function buildTerrainPane() {
   const layout = h("div", { class: "terrain-layout" });
   const previewCard = h("div", { class: "vsc-card terrain-preview-card" });
   previewCard.appendChild(h("div", { class: "terrain-preview-head" }, h("h4", { text: `第 ${data.target_chapter} 章 · ${terrain.name}` }), h("span", { class: "model-badge", text: data.is_next_chapter ? "下一章可能出现的地形" : "当前章节地形" })));
+  const viewPresets = (window.TerrainVisual && TerrainVisual.PRESETS) || {};
+  previewCard.appendChild(h("div", { class: "terrain-view-toolbar" },
+    ...Object.entries(viewPresets).map(([key, preset]) => h("button", { type: "button", class: "terrain-view-btn" + (state.viewPreset === key ? " active" : ""), dataset: { preset: key }, title: `${preset.label}视角`, onclick: () => terrainApplyPreset(key), text: preset.label })),
+    h("span", { class: "terrain-view-spacer" }),
+    h("button", { type: "button", class: "terrain-view-btn" + (state.autoRotate ? " active" : ""), id: "terrain-auto-rotate", title: "自动缓慢环绕，随时可拖动接管", onclick: () => terrainToggleAutoRotate(), text: state.autoRotate ? "暂停环绕" : "自动巡游" }),
+    h("button", { type: "button", class: "terrain-view-btn", title: "回到完整构图与默认焦距", onclick: () => terrainApplyPreset("wide"), text: "重置视角" })));
+  const canvasWrap = h("div", { class: "terrain-canvas-wrap" });
+  const priorCanvas = document.getElementById("terrain-canvas");
+  if (priorCanvas && priorCanvas.__terrainGL) {
+    try { const lose = priorCanvas.__terrainGL.gl.getExtension("WEBGL_lose_context"); if (lose) lose.loseContext(); } catch (err) { /* ignore */ }
+    priorCanvas.__terrainGL = null;
+  }
   const canvas = h("canvas", { id: "terrain-canvas", class: "terrain-canvas", title: "拖动旋转 3DGS 预览" });
-  previewCard.appendChild(canvas);
+  const statsNode = h("div", { class: "terrain-render-stats", id: "terrain-render-stats", text: "正在装载全量 3DGS 高斯与天穹…" });
+  canvasWrap.append(canvas, h("span", { class: "terrain-render-badge", text: "FULL-PLY · 3DGS" }), statsNode);
+  previewCard.appendChild(canvasWrap);
   let dragging = false, lastX = 0, lastY = 0;
   canvas.addEventListener("pointerdown", (event) => { dragging = true; lastX = event.clientX; lastY = event.clientY; try { canvas.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ } });
   canvas.addEventListener("pointermove", (event) => {
     if (!dragging) return;
-    IDE.terrain.yaw += (event.clientX - lastX) * 0.008;
-    IDE.terrain.pitch = Math.max(-0.2, Math.min(1.25, IDE.terrain.pitch + (event.clientY - lastY) * 0.006));
+    IDE.terrain.yaw += (event.clientX - lastX) * 0.007;
+    IDE.terrain.pitch = Math.max(-0.12, Math.min(1.35, IDE.terrain.pitch + (event.clientY - lastY) * 0.006));
+    IDE.terrain.viewPreset = "free"; terrainSyncViewButtons();
     lastX = event.clientX; lastY = event.clientY;
     drawTerrainPreview(canvas, terrain);
   });
   const stopDrag = () => { dragging = false; };
   canvas.addEventListener("pointerup", stopDrag); canvas.addEventListener("pointerleave", stopDrag);
+  canvas.addEventListener("dblclick", () => terrainApplyPreset("wide"));
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    IDE.terrain.distance = Math.max(1.15, Math.min(8.0, Number(IDE.terrain.distance || 3.05) + Math.sign(event.deltaY) * 0.28));
+    IDE.terrain.viewPreset = "free"; terrainSyncViewButtons();
+    drawTerrainPreview(canvas, terrain);
+  }, { passive: false });
   previewCard.appendChild(h("div", { class: "terrain-preview-foot" },
-    h("span", { text: `${terrain.gaussians} 个 3D 高斯 · ${(terrain.ply_bytes / 1024).toFixed(0)} KB PLY` }),
-    h("span", { text: "程序化 3DGS 数据（标准 3DGS PLY 字段，可用于 3DGS 查看器；非照片训练重建）" })));
+    h("span", { text: `${terrain.gaussians.toLocaleString()} 个三维高斯 · 全量 ${(terrain.ply_bytes / 1048576).toFixed(2)} MB PLY` }),
+    h("span", { text: "拖动旋转 · 滚轮缩放 · 双击重置 · WebGL2 三维协方差投影 + alpha 合成（程序化场景，非照片训练重建）" })));
   layout.appendChild(previewCard);
   const side = h("div", { class: "terrain-side" });
   if (terrain.alignment) {
@@ -3039,7 +3097,7 @@ function buildShorthandSidebar() {
     pending.forEach((event) => wrap.appendChild(h("div", { class: "sh-pending-line", title: event.explanation || "" }, h("code", { text: event.line }), h("small", { text: event.source === "dice" ? "骰子" : "手动" }))));
   }
   wrap.appendChild(h("div", { class: "side-sep" }));
-  wrap.appendChild(h("p", { class: "side-hint", text: `代号取拼音首字母，冲突顺延，26 字母用完用 AA/AB…。对称 P 同行 / H 敌对 / C 疏远；有向 T 信任 / D 伤害 / K 击杀 / R 救助（0–100，K 一次性、D/R 累计）。P/H/C/T 按字数 AR(1) 衰减（tau=${ar.tau_words || 800} 字）。` }));
+  wrap.appendChild(h("p", { class: "side-hint", text: `代号取拼音首字母，冲突顺延，26 字母用完用 AA/AB…。对称 P 同行 / H 敌对 / C 疏远；有向 T 信任 / D 伤害 / K 击杀 / R 救助（0–100，K 一次性、D/R 累计）。P/H/C 按字数 AR(1) 渐变（tau=${ar.tau_words || 800} 字）；T 信任/好感改由语义节拍驱动，不随字数衰减。` }));
   wrap.appendChild(h("p", { class: "side-hint", text: "速记表保存在 shorthand.json 与 relations_short.md；待发生事件在生成成功后写入，失败不丢失。" }));
   return wrap;
 }
@@ -3050,7 +3108,7 @@ function buildShorthandPane() {
   const state = IDE.shorthand;
   const data = state.data;
   wrap.appendChild(h("div", { class: "special-head" },
-    h("div", {}, h("h2", { text: "人物速记" }), h("p", { text: "字母代号、对称/有向关系、待发生事件与地形锚点；速记表随字数 AR(1) 与正文更新。" })),
+    h("div", {}, h("h2", { text: "人物速记" }), h("p", { text: "字母代号、对称/有向关系、待发生事件与地形锚点；P/H/C 随字数 AR(1) 更新；T 信任/好感随关系语义节拍离散更新。" })),
     h("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
       h("button", { type: "button", class: "vsc-btn small secondary", disabled: state.busy, onclick: () => ensureShorthand(true) }, icon("refresh"), "刷新"),
       h("button", { type: "button", class: "vsc-btn small secondary", disabled: state.busy, title: "掷 1d6 抽取一条关系事件，加入下一轮待发生事件", onclick: () => rollShorthandEvent() }, icon("play"), "掷骰子抽事件"),
@@ -3093,7 +3151,7 @@ function buildShorthandPane() {
   left.appendChild(symCard);
 
   // Directed relations
-  const dirCard = h("div", { class: "vsc-card" }, h("div", { class: "model-section-head" }, h("h4", { text: "有向关系 / 事件（→）" }), h("span", { class: "side-hint", text: "T 信任/好感（有向当前值） · D 伤害累计 · K 击杀（一次性） · R 救助累计" })));
+  const dirCard = h("div", { class: "vsc-card" }, h("div", { class: "model-section-head" }, h("h4", { text: "有向关系 / 事件（→）" }), h("span", { class: "side-hint", text: "T 信任/好感（语义节拍驱动） · D 伤害累计 · K 击杀（一次性） · R 救助累计" })));
   const dirList = h("div", { class: "sh-dir-list" });
   for (const entry of Object.values(data.directed || {})) {
     const a = entry.from, b = entry.to;
@@ -3128,15 +3186,30 @@ function buildShorthandPane() {
   const ar = data.ar || {};
   const arHist = ar.history || [];
   const lastAr = arHist[arHist.length - 1];
-  const arCard = h("div", { class: "vsc-card" }, h("div", { class: "model-section-head" }, h("h4", { text: "字数 AR(1) 状态更新" }), h("span", { class: "side-hint", text: `x_t = ρ·x_{t-1} + (1-ρ)·obs_t，ρ = exp(-Δ字数 / ${ar.tau_words || 800})` })));
+  const arCard = h("div", { class: "vsc-card" }, h("div", { class: "model-section-head" }, h("h4", { text: "P/H/C · 字数 AR(1) 状态更新" }), h("span", { class: "side-hint", text: `x_t = ρ·x_{t-1} + (1-ρ)·obs_t，ρ = exp(-Δ字数 / ${ar.tau_words || 800})` })));
   arCard.appendChild(h("div", { class: "sh-ar-stats" },
     h("div", {}, h("span", { text: "累计正文字数" }), h("b", { text: String(ar.last_total_words ?? 0) })),
     h("div", {}, h("span", { text: "已更新轮次" }), h("b", { text: String(ar.last_round ?? 0) })),
     h("div", {}, h("span", { text: "最近 ρ" }), h("b", { text: lastAr ? String(lastAr.rho) : "—" })),
     h("div", {}, h("span", { text: "最近 Δ字数" }), h("b", { text: lastAr ? String(lastAr.delta_words) : "—" }))));
-  arCard.appendChild(h("p", { class: "side-hint", text: "用字数代替时间：每生成/分叉新增 Δ字数，P/H/C 与有向 T 先按 ρ 保留旧状态，再按比例混入本次正文关系评估得到的 obs（来自 trust/affinity/tension）；Δ字数越多旧状态衰减越多。D 累计不衰减、K 一次性、R 累计；本轮待发生事件在 AR 之后叠加。" }));
+  arCard.appendChild(h("p", { class: "side-hint", text: "用字数代替时间：仅对称 P/H/C 按 ρ 保留旧状态并混入本次正文观测；Δ字数越多旧状态衰减越多。有向 T 信任/好感已退出字数 AR 模型，改由下方语义节拍保持或推进；D 累计不衰减、K 一次性、R 累计。" }));
   if (lastAr) arCard.appendChild(h("p", { class: "sh-ar-last", text: `最近：第 ${lastAr.round} 章${lastAr.fork_index ? " · 分叉 " + lastAr.fork_index : ""} · Δ=${lastAr.delta_words} 字 · ρ=${lastAr.rho} · ${lastAr.words_before}→${lastAr.words_after} 字` }));
   left.appendChild(arCard);
+
+  // T · semantic beats (event-driven, no word-time decay)
+  const semantic = data.semantic_beats || {}, semanticHist = semantic.history || [], lastBeat = semanticHist[semanticHist.length - 1];
+  const beatCount = semanticHist.reduce((n, item) => n + (item.beats || []).length, 0);
+  const beatCard = h("div", { class: "vsc-card sh-semantic-card" }, h("div", { class: "model-section-head" }, h("h4", { text: "T 信任/好感 · 语义节拍" }), h("span", { class: "side-hint", text: "T_t = clamp(T_{t-1} + round((Δtrust + Δaffinity)/2))" })));
+  beatCard.appendChild(h("div", { class: "sh-ar-stats" },
+    h("div", {}, h("span", { text: "已记录节拍" }), h("b", { text: String(beatCount) })),
+    h("div", {}, h("span", { text: "最近更新轮次" }), h("b", { text: String(semantic.last_round ?? "—") })),
+    h("div", {}, h("span", { text: "最近 T 变化" }), h("b", { text: lastBeat && (lastBeat.beats || []).length ? `${lastBeat.beats.reduce((n, b) => n + (b.delta || 0), 0) > 0 ? "+" : ""}${lastBeat.beats.reduce((n, b) => n + (b.delta || 0), 0)}` : "0" }))));
+  beatCard.appendChild(h("p", { class: "side-hint", text: "只由关系评估中的信任/好感语义节拍驱动：每出现一次有效节拍，T 按 (Δ信任 + Δ好感)/2 四舍五入后的离散值移动；没有节拍就保持原值，生成多少字都不会稀释 T。仅张力变化/净变化为 0 记为“保持”。D/R/K 与待发生事件仍按原规则。" }));
+  for (const item of semanticHist.slice(-3).reverse()) {
+    for (const b of item.beats || []) beatCard.appendChild(h("div", { class: "sh-semantic-row", title: b.reason || "" }, h("b", { text: `第${item.round}章 · ${b.pair}` }), h("span", { class: "meta-chip", text: `${b.delta > 0 ? "+" : ""}${b.delta} · T ${b.before}→${b.after}` }), h("small", { class: "side-hint", text: `${(b.tags || []).join(" / ")}${b.reason ? " · " + b.reason : ""}` })));
+    for (const held of item.held || []) beatCard.appendChild(h("div", { class: "sh-semantic-row held" }, h("b", { text: `第${item.round}章 · ${held.pair}` }), h("span", { class: "meta-chip", text: "T 保持" }), h("small", { class: "side-hint", text: held.why || "" })));
+  }
+  left.appendChild(beatCard);
 
   // Pending events editor
   const eventsCard = h("div", { class: "vsc-card" });
@@ -3579,9 +3652,13 @@ async function handleJobEvent(ev, job) {
   if (ev.type === "phase_error") {
     if (!isCurrent) return;
     const active = IDE.activePhase;
-    if (active) { active.block.classList.add("error"); active.stateNode.textContent = "出错"; active.body.textContent += `\n[${ev.message || "阶段出错"}]`; }
+    if (active) { active.block.classList.add(ev.recoverable ? "done" : "error"); active.stateNode.textContent = ev.recoverable ? "已降级" : "出错"; active.body.textContent += `\n[${ev.message || "阶段出错"}]`; }
     IDE.activePhase = null;
-    addProblem("模型阶段出错：" + (ev.message || "未知错误"));
+    if (ev.recoverable) {
+      appendStreamSystem("· 此阶段已自动降级继续，本轮正文仍会保存：" + escapeHtml(ev.message || "模型服务异常"));
+    } else {
+      addProblem("模型阶段出错：" + (ev.message || "未知错误"));
+    }
     return;
   }
   if (ev.type === "round_done") {
@@ -3682,6 +3759,7 @@ async function refreshAfterDone(doneEvent = null) {
       IDE.controls.relationDeltas = {};
       IDE.shorthand.data = null;
       IDE.terrain.data = null;
+      IDE.terrain.cloud = null; IDE.terrain.cloudTarget = null;
       IDE.terrain.inspection = null;
       if (!keepFile && action.number) addChapterTab(action.number, true);
       const target = action.target_chars || detail.chapter_target_chars || 2000;
@@ -4609,7 +4687,7 @@ const COMMANDS = [
   { id: "open-relations", title: "视图: 多人关系数值图", detail: "Ctrl+Shift+R", icon: "network" },
   { id: "open-memory", title: "视图: 长期记忆与语义检索", icon: "db" },
   { id: "open-timing", title: "视图: 时间花费", icon: "clock" },
-  { id: "open-comic", title: "视图: 文本批量生图（剧本→分镜→抽图提示词）", icon: "terrain" },
+  { id: "open-comic", title: "视图: 短剧工坊（剧本→分镜→质检→成片包）", icon: "terrain" },
   { id: "open-gallery", title: "视图: 图库 · 分镜时间轴与角色配音", icon: "folder" },
   { id: "focus-explorer", title: "视图: 资源管理器", icon: "files" },
   { id: "focus-search", title: "视图: 搜索", detail: "Ctrl+Shift+F", icon: "search" },
@@ -4822,6 +4900,7 @@ function bindStaticEvents() {
     const up = () => { resizer.classList.remove("dragging"); document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); };
     document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
   });
+  window.addEventListener("resize", () => { if (activeTab()?.kind === "terrain" && IDE.terrain.data) scheduleTerrainDraw(); });
 
   // global shortcuts
   document.addEventListener("keydown", (event) => {

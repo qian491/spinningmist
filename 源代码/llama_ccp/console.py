@@ -359,12 +359,6 @@ def set_path(data: Any, tokens: list[Any], value: Any, *, allow_create: bool = F
         current[last] = value
 
 
-def format_value(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, ensure_ascii=False)
-
-
 def format_set_value(value: Any) -> str:
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)

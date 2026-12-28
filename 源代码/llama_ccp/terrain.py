@@ -23,12 +23,14 @@ import json
 import math
 import random
 import re
+import shutil
 import struct
 from pathlib import Path
 from typing import Any
 
 SH_C0 = 0.28209479177387814
 TAU = math.tau
+RENDER_VERSION = 2
 
 ARCHETYPES: dict[str, dict[str, Any]] = {
     "harbor": {
@@ -298,13 +300,23 @@ def _build_kind(kind: str, n: int, units: int, rng: random.Random, palette: list
             y = base + t * h
             radius = w * (1.0 - 0.45 * t if taper else 1.0)
             ang = rng.random() * TAU
-            rr = radius * rng.uniform(0.4, 1.0)
-            add(x0 + math.cos(ang) * rr + lean * (y - base), y, z0 + math.sin(ang) * rr, jitter_color(_mix(c1, c2, t)), rng.uniform(size * 0.7, size * 1.25), rng.uniform(0.68, 0.95))
+            # Outer shell (not a solid volume): crisp architectural silhouettes
+            # at a fraction of the Gaussian budget.
+            rr = radius * (0.88 + rng.random() * 0.14)
+            color = jitter_color(_mix(c1, c2, t), 0.045)
+            add(x0 + math.cos(ang) * rr + lean * (y - base), y, z0 + math.sin(ang) * rr, color, rng.uniform(size * 0.78, size * 1.2), rng.uniform(0.76, 0.96))
 
     def box(x0: float, z0: float, count: int, w: float, h: float, depth: float, base: float, c1: tuple[float, float, float], c2: tuple[float, float, float], size: float, lean: float = 0.0) -> None:
         for _ in range(count):
-            t = rng.random()
-            add(x0 + rng.uniform(-w, w) + lean * t, base + t * h, z0 + rng.uniform(-depth, depth), jitter_color(_mix(c1, c2, t)), rng.uniform(size * 0.72, size * 1.2), rng.uniform(0.66, 0.94))
+            face = rng.randrange(5)
+            if face == 0:  # top
+                x = x0 + rng.uniform(-w, w); z = z0 + rng.uniform(-depth, depth); y = base + h
+            elif face <= 2:  # front / back
+                x = x0 + rng.uniform(-w, w); y = base + rng.random() * h; z = z0 + (-depth if face == 1 else depth)
+            else:  # left / right
+                y = base + rng.random() * h; z = z0 + rng.uniform(-depth, depth); x = x0 + (-w if face == 3 else w)
+            t = (y - base) / max(1e-4, h)
+            add(x + lean * (y - base), y, z, jitter_color(_mix(c1, c2, t), 0.045), rng.uniform(size * 0.76, size * 1.18), rng.uniform(0.72, 0.95))
 
     def ellipse(x0: float, z0: float, count: int, y: float, rx: float, rz: float, ry: float, c1: tuple[float, float, float], c2: tuple[float, float, float], size: float, op_lo: float, op_hi: float) -> None:
         for _ in range(count):
@@ -325,10 +337,47 @@ def _build_kind(kind: str, n: int, units: int, rng: random.Random, palette: list
 
     # ---- grouped vertical / boxed entities ---------------------------------
     if kind in ("tower",):
-        column(cx, cz, n, 0.23, 0.76, 0.15 + base_y, g1, g2, 0.046, taper=True, lean=tilt)
-        return out
+        if n < 40:
+            column(cx, cz, n, 0.20, 0.74, 0.16 + base_y, g1, g2, 0.032, taper=True, lean=tilt)
+            return out
+        base_n = max(4, int(n * 0.18))
+        upper_n = max(4, int(n * 0.16))
+        roof_n = max(4, int(n * 0.22))
+        ring_n = max(3, min(16, int(n * 0.06)))
+        window_n = max(2, min(12, int(n * 0.03)))
+        shaft_n = max(4, n - base_n - upper_n - roof_n - ring_n - window_n)
+        roof_n = max(0, n - base_n - upper_n - shaft_n - ring_n - window_n)
+        # Wide plinth -> tapered stone shaft -> belfry -> flared cornice ring ->
+        # conical tiled roof, with a few warm loophole windows.
+        box(cx, cz, base_n, 0.23, 0.115, 0.21, 0.045 + base_y, g1, g2, 0.027, lean=tilt)
+        column(cx, cz, shaft_n, 0.145, 0.30, 0.145 + base_y, g1, g2, 0.024, taper=True, lean=tilt)
+        column(cx, cz, upper_n, 0.108, 0.25, 0.435 + base_y, g1, g2, 0.022, taper=False, lean=tilt)
+        for _ in range(ring_n):
+            ang = rng.random() * TAU
+            rad = 0.158 + rng.uniform(-0.012, 0.012)
+            add(cx + math.cos(ang) * rad + tilt * 0.42, 0.43 + base_y + rng.uniform(-0.012, 0.012),
+                cz + math.sin(ang) * rad, jitter_color(_mix(g2, accent, 0.38)), 0.022, 0.92)
+        for _ in range(roof_n):
+            t = rng.random()
+            y = 0.68 + base_y + t * 0.33
+            rad = max(0.008, 0.145 * (1.0 - t) ** 1.28 + 0.008)
+            ang = rng.random() * TAU
+            add(cx + math.cos(ang) * rad + tilt * (y - 0.68), y, cz + math.sin(ang) * rad,
+                jitter_color(_mix(_mix(g1, g2, 0.55), accent, 0.14 + t * 0.28)), rng.uniform(0.018, 0.030) * (1.0 - 0.24 * t), rng.uniform(0.76, 0.95))
+        for j in range(window_n):
+            y = 0.23 + (j % 3) * 0.115 + rng.uniform(-0.010, 0.010)
+            ang = j * 2.35 + rng.uniform(-0.25, 0.25)
+            add(cx + math.cos(ang) * 0.149 + tilt * (y - 0.15), y + base_y, cz + math.sin(ang) * 0.149,
+                jitter_color(accent, 0.02), 0.021, 0.94)
+        return out[:n]
     if kind == "spire":
-        column(cx, cz, n, 0.105, 0.58, 0.90 + base_y, g2, accent, 0.031, taper=True, lean=tilt)
+        for _ in range(n):
+            t = rng.random()
+            y = 0.985 + base_y + t * 0.50
+            rad = max(0.004, 0.058 * (1.0 - t) ** 1.20 + 0.006)
+            ang = rng.random() * TAU
+            add(cx + math.cos(ang) * rad + tilt * (y - 0.985), y, cz + math.sin(ang) * rad,
+                jitter_color(_mix(_mix(g1, g2, 0.45 + t * 0.25), accent, 0.18 + t * 0.24)), rng.uniform(0.018, 0.030) * (1.0 - 0.28 * t), rng.uniform(0.74, 0.95))
         return out
     if kind in ("post", "pillar", "statue", "stele", "shrine", "cairn", "sign", "marker", "peak"):
         params = {
@@ -359,17 +408,29 @@ def _build_kind(kind: str, n: int, units: int, rng: random.Random, palette: list
             box(cx + dx, cz + dz, count, w, h, depth, base + base_y, c1, c2, size, lean=tilt)
         return out
     if kind == "trees":
-        for idx, (dx, dz) in enumerate(_unit_offsets(units, 0.27, rng)):
+        for idx, (dx, dz) in enumerate(_unit_offsets(units, 0.33, rng)):
             count = n // units + (1 if idx < n % units else 0)
             trunk_n = int(count * 0.42)
             trunk_lean = rng.uniform(-0.08, 0.08) + tilt
             column(cx + dx, cz + dz, trunk_n, 0.045, 0.46, 0.04 + base_y, g1, g2, 0.038, taper=True, lean=trunk_lean)
-            ellipse(cx + dx, cz + dz, count - trunk_n, 0.58 + base_y, 0.20, 0.20, 0.18, leaf, g2, 0.072, 0.55, 0.85)
+            canopy_n = count - trunk_n
+            for _ in range(canopy_n):
+                ang = rng.random() * TAU
+                ydir = rng.uniform(-1.0, 1.0)
+                ring = math.sqrt(max(0.0, 1.0 - ydir * ydir))
+                rr = 0.88 + rng.random() * 0.16
+                add(cx + dx + math.cos(ang) * ring * 0.15 * rr, 0.58 + base_y + ydir * 0.135 * rr,
+                    cz + dz + math.sin(ang) * ring * 0.15 * rr, jitter_color(_mix(leaf, g2, 0.15 + 0.42 * max(0.0, ydir)), 0.045),
+                    rng.uniform(0.032, 0.054), rng.uniform(0.34, 0.58))
         return out
     if kind == "leaves":
-        for idx, (dx, dz) in enumerate(_unit_offsets(units, 0.34, rng)):
+        for idx, (dx, dz) in enumerate(_unit_offsets(units, 0.36, rng)):
             count = n // units + (1 if idx < n % units else 0)
-            ellipse(cx + dx, cz + dz, count, 0.74 + base_y, 0.32, 0.30, 0.10, leaf, g2, 0.085, 0.42, 0.68)
+            for _ in range(count):
+                ang = rng.random() * TAU
+                rr = math.sqrt(rng.random())
+                add(cx + dx + math.cos(ang) * rr * 0.16, 0.50 + base_y + rng.uniform(-0.035, 0.035), cz + dz + math.sin(ang) * rr * 0.14,
+                    jitter_color(_mix(leaf, g2, rng.random() * 0.5), 0.04), rng.uniform(0.036, 0.060), rng.uniform(0.32, 0.56))
         return out
     if kind == "boat":
         for idx, (dx, dz) in enumerate(_unit_offsets(units, 0.30, rng)):
@@ -399,7 +460,7 @@ def _build_kind(kind: str, n: int, units: int, rng: random.Random, palette: list
     if kind == "beam":
         for _ in range(n):
             t = rng.random()
-            add(cx + (t - 0.5) * 0.52 + tilt * 0.2, 0.84 + (t - 0.5) * tilt * 0.4 + rng.uniform(-0.025, 0.025), cz + rng.uniform(-0.045, 0.045), jitter_color(_mix(g1, accent, t * 0.4)), rng.uniform(0.035, 0.065), rng.uniform(0.7, 0.94))
+            add(cx + (t - 0.5) * 0.46 + tilt * 0.2, 0.84 + (t - 0.5) * tilt * 0.4 + rng.uniform(-0.02, 0.02), cz + rng.uniform(-0.035, 0.035), jitter_color(_mix(g1, accent, t * 0.10)), rng.uniform(0.026, 0.043), rng.uniform(0.76, 0.96))
         return out
     if kind == "rope":
         for _ in range(n):
@@ -420,9 +481,9 @@ def _build_kind(kind: str, n: int, units: int, rng: random.Random, palette: list
     if kind == "lamp":
         for idx, (dx, dz) in enumerate(_unit_offsets(units, 0.29, rng)):
             count = n // units + (1 if idx < n % units else 0)
-            post_n = max(1, int(count * 0.5))
+            post_n = max(1, int(count * 0.68))
             column(cx + dx, cz + dz, post_n, 0.024, 0.52, 0.04 + base_y, g1, g2, 0.028, taper=True, lean=tilt)
-            ellipse(cx + dx, cz + dz, count - post_n, 0.60 + base_y, 0.075, 0.075, 0.065, accent, accent, 0.045, 0.30, 0.62)
+            ellipse(cx + dx, cz + dz, count - post_n, 0.60 + base_y, 0.044, 0.044, 0.042, accent, accent, 0.022, 0.10, 0.22)
         return out
     if kind == "bell":
         ellipse(cx, cz, n, 0.80 + base_y, 0.04, 0.04, 0.09, accent, g2, 0.035, 0.55, 0.9)
@@ -494,10 +555,10 @@ def _build_kind(kind: str, n: int, units: int, rng: random.Random, palette: list
             add(cx + math.cos(ang) * rad, y, cz + math.sin(ang) * rad * 0.8, jitter_color(green), rng.uniform(0.026, 0.048), rng.uniform(0.62, 0.9))
         return out
     if kind == "glow":
-        ellipse(cx, cz, n, 0.56 + base_y, 0.16, 0.16, 0.17, cool, cool, 0.055, 0.28, 0.55)
+        ellipse(cx, cz, n, 0.56 + base_y, 0.16, 0.16, 0.17, cool, cool, 0.036, 0.012, 0.034)
         return out
     if kind == "buried_fog":
-        ellipse(cx, cz, n, 0.36 + base_y, 0.30, 0.27, 0.18, (0.72, 0.8, 0.86), (0.8, 0.86, 0.9), 0.105, 0.08, 0.20)
+        ellipse(cx, cz, n, 0.46 + base_y, 0.24, 0.22, 0.15, (0.72, 0.8, 0.86), (0.8, 0.86, 0.9), 0.056, 0.010, 0.024)
         return out
     if kind == "fresh":
         for _ in range(n):
@@ -509,7 +570,7 @@ def _build_kind(kind: str, n: int, units: int, rng: random.Random, palette: list
         box(cx, cz, n, 0.24, 0.11, 0.21, 0.04 + base_y, g1, g2, 0.046)
         return out
     if kind == "fog_puff":
-        ellipse(cx, cz, n, 0.48 + base_y, 0.25, 0.23, 0.16, (0.7, 0.78, 0.84), (0.78, 0.84, 0.88), 0.09, 0.07, 0.17)
+        ellipse(cx, cz, n, 0.48 + base_y, 0.25, 0.23, 0.16, (0.7, 0.78, 0.84), (0.78, 0.84, 0.88), 0.05, 0.012, 0.03)
         return out
     # floor / road / path / generic strip
     if kind == "floor":
@@ -555,7 +616,7 @@ def _anchors_in_text(text: str, ambient_kinds: set[str], landmark_kind: str, haz
     return found
 
 
-def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll: int = 0, gaussian_count: int = 3600, preview_limit: int = 360) -> tuple[dict[str, Any], list[dict[str, Any]], bytes]:
+def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll: int = 0, gaussian_count: int = 18000, preview_limit: int = 360) -> tuple[dict[str, Any], list[dict[str, Any]], bytes]:
     rng = _rng(seed, chapter, reroll)
     text = str(previous_text or "")
     candidates, scores = _candidate_archetypes(text, rng)
@@ -599,8 +660,11 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
         if item["inherited"] and item not in inherited:
             item["skipped"] = True
     n = int(gaussian_count)
-    fog_target = max(8, min(int(n * 0.085), 10 + fog_level * 5))
-    base_weights = [0.60, 0.14, 0.15, 0.055] + ([0.055] * len(inherited))
+    # v3: more, smaller, much lighter wisps for true volumetric-looking fog.
+    fog_target = max(18, min(int(n * 0.10), 24 + fog_level * 16))
+    # v3 visual rebalance: fewer, flatter ground splats + a much richer
+    # architecture / landmark layer so silhouettes stay crisp at high density.
+    base_weights = [0.36, 0.27, 0.23, 0.075] + ([0.065] * len(inherited))
     minimums = [max(30, int(n * 0.25)), max(len(ambient_specs) * 3, int(n * 0.08)), 12, 8] + ([10] * len(inherited))
     allocations = _allocate(n - fog_target, base_weights, minimums)
     ground_target = allocations[0]
@@ -626,30 +690,50 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
     ground_pts: list[tuple[float, float, float, tuple[float, float, float], float, float]] = []
     side = max(1, int(math.sqrt(max(1, ground_target))))
     ground_palette = [_hex(h) for h in palette]
+    g_dark, g_mid, g_light = ground_palette[0], ground_palette[1], ground_palette[2]
+    wet_color = (0.105, 0.16, 0.195)
     moisture_factor = 0.78 + 0.085 * moisture
     while len(ground_pts) < ground_target:
         ix = len(ground_pts) % side
         iz = (len(ground_pts) // side) % side
-        x = (ix + rng.random()) / side * 2 - 1
-        z = (iz + rng.random()) / side * 2 - 1
+        x = ((ix + rng.random()) / side * 2 - 1) * 1.16
+        z = ((iz + rng.random()) / side * 2 - 1) * 1.16
         y = _height(x, z, params, shore) + rng.uniform(-0.035, 0.035) + 0.03
-        t = max(0.0, min(1.0, (y + 0.55) / 1.65))
-        c0 = _tint(ground_palette[min(len(ground_palette) - 2, int(t * (len(ground_palette) - 1)))], time_tint, 0.65)
-        c1 = _tint(ground_palette[min(len(ground_palette) - 1, int(t * (len(ground_palette) - 1)) + 1)], time_tint, 0.65)
-        f = (t * (len(ground_palette) - 1)) % 1.0
-        color = _mix(c0, c1, f)
-        color = tuple(max(0.0, min(1.0, color[i] + rng.uniform(-0.07, 0.07))) for i in range(3))
-        size = rng.uniform(0.018, 0.058) * moisture_factor
-        ground_pts.append((x, y, z, color, size, rng.uniform(0.62, 0.95)))
+        # Coherent height + low-frequency ripple palette: reads as one mossy floor
+        # instead of thousands of unrelated confetti coloured dots.
+        h_t = max(0.0, min(1.0, (y + 0.24) / 0.70))
+        ripple = 0.5 + 0.5 * math.sin(x * 4.1 + params["phase"]) * math.cos(z * 3.2 - params["phase"] * 0.6)
+        ripple2 = 0.5 + 0.5 * math.sin((x - z) * 8.2 + params["phase"] * 1.8)
+        t = max(0.0, min(1.0, 0.18 + 0.38 * h_t + 0.26 * ripple + 0.13 * ripple2))
+        low_mix = _mix(g_dark, g_mid, 0.42)
+        high_mix = _mix(g_mid, g_light, 0.50)
+        color = _mix(low_mix, high_mix, t * t * (3.0 - 2.0 * t))
+        if moisture > 3:
+            color = _mix(color, wet_color, min(0.30, (moisture - 3) * 0.065))
+        color = _tint(color, time_tint, 0.62)
+        color = tuple(max(0.0, min(1.0, color[i] + rng.uniform(-0.012, 0.012))) for i in range(3))
+        size = rng.uniform(0.0065, 0.0132) * (0.86 + 0.052 * moisture)
+        ground_pts.append((x, y, z, color, size, rng.uniform(0.46, 0.80)))
     record("ground", "地形基底", "ground", "ground", 1, "片", "", ground_pts, "由高度场与湿度/天时着色的地面高斯")
-    ground_mean_scale = round(sum(p[4] for p in ground_pts) / max(1, len(ground_pts)), 5)
+    # Effective major-axis sigma after ground anisotropy, measured in world units.
+    ground_mean_scale = round(1.85 * sum(p[4] for p in ground_pts) / max(1, len(ground_pts)), 5)
     ground_mean_rgb = [round(sum(p[3][i] for p in ground_pts) / max(1, len(ground_pts)), 4) for i in range(3)]
 
     # 2) Ambient entities (counts rolled so claims match geometry).
     ambient_weights = [spec[5] for spec in ambient_specs]
     ambient_alloc = _allocate(ambient_target, ambient_weights, [max(4, spec[3] * 2) for spec in ambient_specs])
     ambient_structures: list[dict[str, Any]] = []
-    special_centers = {"tower": (0.0, 0.0), "water": (0.0, 0.0), "pier": (0.0, 0.0), "road": (0.0, 0.0), "tracks": (0.0, 0.0), "floor": (0.0, 0.0), "stairs": (0.0, -0.12), "ridge": (0.0, 0.1), "peak": (0.12, -0.12), "platform": (0.0, -0.1), "shelves": (0.0, 0.0)}
+    special_centers = {
+        "tower": (0.0, 0.0), "water": (0.0, 0.0), "pier": (0.0, 0.0), "road": (0.0, 0.0),
+        "tracks": (0.0, 0.0), "floor": (0.0, 0.0), "stairs": (0.0, -0.12), "ridge": (0.0, 0.1),
+        "peak": (0.12, -0.12), "platform": (0.0, -0.1), "shelves": (0.0, 0.0),
+        # Keep human-scale props out of the landmark footprint so the hero silhouette reads.
+        "lamp": (0.48, 0.15), "posts": (-0.38, 0.25), "rocks": (-0.32, -0.25),
+        "boat": (-0.30, 0.22), "snow_hill": (0.0, 0.18), "pillar": (-0.42, 0.18),
+        "stele": (0.42, -0.20), "cairn": (0.35, -0.28), "wall": (0.20, 0.42),
+        "buildings": (0.0, 0.34), "leaves": (0.0, 0.0), "trees": (0.0, 0.0),
+        "roots": (0.0, 0.0), "plank": (0.0, 0.1), "shrine": (0.3, 0.25),
+    }
     for spec, budget in zip(ambient_specs, ambient_alloc):
         kind, label, unit, lo, hi, _weight = spec
         units = rng.randint(lo, hi)
@@ -672,14 +756,14 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
         lm_pts += _build_kind("vines", vine_n, 1, rng, palette, cx=lm_cx, cz=lm_cz)
         modifier_effects = {"vines_gaussians": vine_n, "vine_color": "#2f6b3f"}
     elif modifier == "泛着冷光的":
-        base_n = int(landmark_target * 0.74)
-        glow_n = landmark_target - base_n
+        glow_n = max(8, min(120, int(landmark_target * 0.035)))
+        base_n = landmark_target - glow_n
         lm_pts = _build_kind(landmark_kind, base_n, 1, rng, palette, cx=lm_cx, cz=lm_cz, tint=time_tint)
         lm_pts += _build_kind("glow", glow_n, 1, rng, palette, cx=lm_cx, cz=lm_cz)
         modifier_effects = {"glow_gaussians": glow_n, "glow_color": "#b9ddff"}
     elif modifier == "埋在雾里的":
-        base_n = int(landmark_target * 0.68)
-        fog_n = landmark_target - base_n
+        fog_n = max(4, min(60, int(landmark_target * 0.012)))
+        base_n = landmark_target - fog_n
         lm_pts = _build_kind(landmark_kind, base_n, 1, rng, palette, cx=lm_cx, cz=lm_cz, tint=time_tint)
         lm_pts += _build_kind("buried_fog", fog_n, 1, rng, palette, cx=lm_cx, cz=lm_cz)
         modifier_effects = {"buried_fog_gaussians": fog_n}
@@ -702,8 +786,11 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
             # measure the maximum horizontal displacement that was actually written into geometry.
             lean_pts = []
             shifts = []
+            base_floor = min((point[1] for point in lm_pts), default=0.05)
             for (x, y, z, c, size, op) in lm_pts:
-                dx = tilt_value * (y - 0.05) + tilt_value * 0.55 * (z - lm_cz)
+                # Pivot at the footprint so a leaning tower/spire stays anchored to
+                # its base instead of shearing away like a floating cone.
+                dx = tilt_value * (y - base_floor) + tilt_value * 0.55 * (z - lm_cz)
                 lean_pts.append((x + dx, y, z, c, size, op))
                 shifts.append(abs(dx))
             lm_pts = lean_pts
@@ -716,7 +803,7 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
     record("landmark", landmark_label, landmark_kind, "landmark", 1, "处", f"地标「{landmark_label}」", lm_pts, LANDMARK_DESC.get(landmark_kind, LANDMARK_DESC["marker"]), extra={"modifier": modifier, "base_label": base_landmark, "modifier_effects": modifier_effects})
 
     # 4) Hazard prop.
-    hz_center = {"moss": (0.0, 0.0), "passage": (0.0, 0.15), "puddle": (0.0, 0.0), "bell": (0.26, 0.15), "beam": (0.0, 0.0), "dense_fog": (0.0, 0.0)}[hazard_kind]
+    hz_center = {"moss": (-0.16, -0.12), "passage": (0.12, 0.18), "puddle": (0.12, -0.18), "bell": (0.28, 0.15), "beam": (0.27, 0.20), "dense_fog": (0.0, 0.0)}[hazard_kind]
     hz_pts = _build_kind(hazard_kind, hazard_target, 1, rng, palette, cx=hz_center[0], cz=hz_center[1], tint=time_tint)
     hz_pts = hz_pts[:hazard_target]
     while len(hz_pts) < hazard_target:
@@ -748,7 +835,11 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
     fog_pts: list[tuple[float, float, float, tuple[float, float, float], float, float]] = []
     fog_color = _tint((0.72, 0.8, 0.86), time_tint, 0.35)
     for _ in range(fog_target):
-        fog_pts.append((rng.uniform(-1, 1), rng.uniform(0.45, 1.15), rng.uniform(-1, 1), fog_color, rng.uniform(0.22, 0.48), rng.uniform(0.04, 0.12)))
+        low = rng.random() < 0.82
+        fy = rng.uniform(0.06, 0.42) if low else rng.uniform(0.46, 0.95)
+        fsize = rng.uniform(0.055, 0.125) * (0.80 + 0.055 * fog_level)
+        fopacity = rng.uniform(0.018, 0.055) * (0.82 + 0.05 * fog_level)
+        fog_pts.append((rng.uniform(-1, 1), fy, rng.uniform(-1, 1), fog_color, fsize, fopacity))
     record("fog", "低空雾层", "fog", "atmosphere", 1, "层", "低空雾层", fog_pts, "与能见度骰子对应的半透明雾高斯")
 
     # 7) Exact N and per-role evidence.
@@ -768,6 +859,32 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
         s.update(_stats(pts_for))
         if s["role"] == "atmosphere":
             s["gaussians"] = len(pts_for)
+    # Surface normals for a real directional-light pass (stored in the standard
+    # 3DGS PLY nxyz fields; legacy files simply left them zero).
+    flat_normal_kinds = {"water", "puddle", "moss", "floor", "road", "path", "tracks", "stairs", "plank", "ring", "fresh"}
+    for s in structures:
+        pts_for = by_sid.get(s["id"], [])
+        if not pts_for:
+            continue
+        bbox = s.get("bbox") or [0, 0, 0, 0, 0, 0]
+        bcx, bcz = (bbox[0] + bbox[3]) * 0.5, (bbox[2] + bbox[5]) * 0.5
+        bhy = max(0.04, (bbox[4] - bbox[1]) * 0.5)
+        bhx = max(0.04, (bbox[3] - bbox[0]) * 0.5)
+        bhz = max(0.04, (bbox[5] - bbox[2]) * 0.5)
+        for point in pts_for:
+            if s["role"] == "ground":
+                eps = 0.015
+                nx = -(_height(point["x"] + eps, point["z"], params, shore) - _height(point["x"] - eps, point["z"], params, shore)) / (2 * eps)
+                nz = -(_height(point["x"], point["z"] + eps, params, shore) - _height(point["x"], point["z"] - eps, params, shore)) / (2 * eps)
+                ny = 1.0
+            elif s["kind"] in flat_normal_kinds:
+                nx, ny, nz = 0.0, 1.0, 0.0
+            else:
+                nx = (point["x"] - bcx) / bhx
+                nz = (point["z"] - bcz) / bhz
+                ny = (point["y"] - (bbox[1] + bbox[4]) * 0.5) / bhy * 0.75
+            norm = max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
+            point["nx"], point["ny"], point["nz"] = round(nx / norm, 4), round(ny / norm, 4), round(nz / norm, 4)
     role_counts: dict[str, int] = {}
     for p in splats:
         role_counts[p["role"]] = role_counts.get(p["role"], 0) + 1
@@ -836,7 +953,7 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
         "anchors": anchor_info,
     }
     meta: dict[str, Any] = {
-        "version": 2, "alignment_version": 1, "id": terrain_id, "seed": int(seed), "chapter": int(chapter), "reroll": int(reroll),
+        "version": 3, "render_version": RENDER_VERSION, "alignment_version": 1, "id": terrain_id, "seed": int(seed), "chapter": int(chapter), "reroll": int(reroll),
         "archetype": key, "name": arch["label"], "summary": summary, "prompt": prompt,
         "candidates": candidates, "chosen_index": choice_roll, "rolls": rolls, "features": features,
         "structures": structures, "anchors": anchor_info, "anchor_claims": anchor_sentence,
@@ -856,15 +973,47 @@ def generate_terrain(seed: int, chapter: int, previous_text: str = "", *, reroll
         "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
         "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\nend_header\n"
     ).encode("ascii")
+    kind_by_sid = {s["id"]: s["kind"] for s in structures}
+
+    def _ply_axes(shot: dict[str, Any], index: int) -> tuple[float, float, float, float]:
+        """Anisotropic kernel per role.  Returns (fx, fy, fz, yaw)."""
+        kind = kind_by_sid.get(str(shot.get("sid") or ""), "")
+        raw_yaw = math.sin(shot["x"] * 12.9898 + shot["z"] * 78.233 + shot["y"] * 37.719 + index * 0.173) * 43758.5453
+        yaw = (raw_yaw - math.floor(raw_yaw)) * TAU
+        if kind == "ground":
+            return 1.85, 0.25, 1.10, yaw
+        if kind in ("water", "puddle", "moss"):
+            return 1.48, 0.13, 1.25, yaw
+        if kind == "floor":
+            return 1.36, 0.22, 1.18, yaw
+        if kind == "road":
+            return 1.48, 0.24, 1.08, 0.0
+        if kind == "path":
+            return 1.50, 0.28, 0.90, 0.0
+        if kind == "leaves":
+            return 1.42, 0.55, 1.12, yaw
+        if kind == "fog":
+            return 1.50, 0.80, 1.20, yaw
+        if kind == "glow":
+            return 0.86, 0.76, 0.84, yaw
+        if kind in ("lamp", "fresh", "ring"):
+            return 0.46, 0.40, 0.44, yaw
+        return 0.44, 0.37, 0.40, yaw
+
     body = bytearray()
-    for p in splats:
+    for splat_index, p in enumerate(splats):
         alpha = max(0.02, min(0.98, float(p["opacity"])))
         logit = math.log(alpha / (1.0 - alpha))
         size = max(0.004, float(p["size"]))
+        fx, fy, fz, yaw = _ply_axes(p, splat_index)
+        sx = max(0.0015, size * fx)
+        sy = max(0.0010, size * fy)
+        sz = max(0.0015, size * fz)
+        quat = (math.cos(yaw * 0.5), 0.0, math.sin(yaw * 0.5), 0.0)
         body += struct.pack(
-            "<17f", p["x"], p["y"], p["z"], 0.0, 0.0, 0.0,
+            "<17f", p["x"], p["y"], p["z"], p.get("nx", 0.0), p.get("ny", 0.0), p.get("nz", 0.0),
             (p["r"] - 0.5) / SH_C0, (p["g"] - 0.5) / SH_C0, (p["b"] - 0.5) / SH_C0,
-            logit, math.log(size), math.log(size * 0.65), math.log(size * 0.9), 1.0, 0.0, 0.0, 0.0,
+            logit, math.log(sx), math.log(sy), math.log(sz), quat[0], quat[1], quat[2], quat[3],
         )
     ply = header + bytes(body)
     step = max(1, len(splats) // max(1, preview_limit))
@@ -950,7 +1099,7 @@ def verify_alignment(meta: dict[str, Any]) -> dict[str, Any]:
     m_lvl = int(moist.get("level", 0))
     m_phrase = _moisture_phrase(m_lvl)
     mean_scale = float(moist.get("ground_mean_scale", 0))
-    m_ok = (moist.get("phrase") == m_phrase) and (m_phrase in summary) and (m_phrase in prompt) and ((m_lvl >= 3 and mean_scale > 0.022) or (m_lvl < 3 and mean_scale > 0))
+    m_ok = (moist.get("phrase") == m_phrase) and (m_phrase in summary) and (m_phrase in prompt) and ((m_lvl >= 3 and mean_scale > 0.010) or (m_lvl < 3 and mean_scale > 0))
     add("moisture_text_geometry", f"湿度骰子 {m_lvl} → 文本「{m_phrase}」↔ 地面高斯平均尺度 {mean_scale}", f"ground_mean_scale={mean_scale}, level={m_lvl}", m_ok)
 
     lighting = ev.get("lighting") or {}
@@ -1026,10 +1175,24 @@ def ensure_terrain(project_dir: Path, seed: int, chapter: int, previous_text: st
     (without alignment metadata) is regenerated once so text and geometry align.
     """
     existing = load_terrain(project_dir, chapter)
-    if existing is not None and reroll is None and int(existing.get("alignment_version", 0)) >= 1:
+    up_to_date = existing is not None and int(existing.get("alignment_version", 0)) >= 1 and int(existing.get("render_version", 0)) >= RENDER_VERSION
+    if existing is not None and reroll is None and up_to_date:
         return existing
-    if existing is not None and reroll is not None:
-        reroll = max(int(reroll), int(existing.get("reroll", 0)) + 1)
+    if existing is not None:
+        if reroll is not None:
+            reroll = max(int(reroll), int(existing.get("reroll", 0)) + 1)
+        else:
+            # One-time visual migration keeps the same dice/reroll so the narrative
+            # identity stays stable; archive the old files before replacing them.
+            reroll = int(existing.get("reroll", 0))
+            archive = Path(project_dir) / "terrain" / "archive"
+            archive.mkdir(parents=True, exist_ok=True)
+            old_version = int(existing.get("render_version") or existing.get("version") or 1)
+            for suffix in (".json", ".ply", ".inspect.json"):
+                old_file = Path(project_dir) / "terrain" / f"chapter-{int(chapter)}{suffix}"
+                backup_file = archive / f"chapter-{int(chapter)}-render{old_version}{suffix}"
+                if old_file.is_file() and not backup_file.exists():
+                    shutil.copy2(old_file, backup_file)
     meta, _, ply = generate_terrain(seed, chapter, previous_text, reroll=0 if reroll is None else int(reroll))
     save_terrain(project_dir, meta, ply)
     return meta

@@ -90,6 +90,25 @@ def _metrics_from_parts(timings: Any, usage: Any) -> dict[str, Any]:
     return result
 
 
+def _finish_reason(data: Any) -> str:
+    """Return the provider's stop reason so callers can detect length truncation."""
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        reason = choices[0].get("finish_reason")
+        if isinstance(reason, str) and reason:
+            return reason
+    stop_type = data.get("stop_type")  # llama-server /completion
+    if isinstance(stop_type, str) and stop_type:
+        return {"limit": "length", "eos": "stop"}.get(stop_type, stop_type)
+    for key in ("finish_reason", "done_reason"):
+        reason = data.get(key)
+        if isinstance(reason, str) and reason:
+            return reason
+    return ""
+
+
 class _ThinkingStreamFilter:
     """Suppress <think>…</think> content in live token streams without breaking plain text."""
 
@@ -260,6 +279,9 @@ class LlamaClient:
                             emitted = True
                             raw_text = text
                         metrics = _metrics_from_parts(data.get("timings"), data.get("usage"))
+                        finish_reason = _finish_reason(data)
+                        if finish_reason:
+                            metrics["finish_reason"] = finish_reason
                         self.last_metrics = {**metrics, "wall_ms": round((time.perf_counter() - started) * 1000, 2)}
                         return text
                     for raw_line in response:
@@ -304,6 +326,9 @@ class LlamaClient:
                                 on_delta(piece)
                             if event.get("timings") or event.get("usage"):
                                 metrics.update(_metrics_from_parts(event.get("timings"), event.get("usage")))
+                            finish_reason = _finish_reason(event)
+                            if finish_reason:
+                                metrics["finish_reason"] = finish_reason
                 text = clean_model_text(raw_text)
                 metrics["wall_ms"] = round((time.perf_counter() - started) * 1000, 2)
                 self.last_metrics = metrics
@@ -400,6 +425,9 @@ class LlamaClient:
             raise LLMError(str(error.get("message", error) if isinstance(error, dict) else error))
         text = self._extract_text(data, completion_mode)
         metrics = _metrics_from_parts(data.get("timings"), data.get("usage"))
+        finish_reason = _finish_reason(data)
+        if finish_reason:
+            metrics["finish_reason"] = finish_reason
         metrics["wall_ms"] = round((time.perf_counter() - started) * 1000, 2)
         self.last_metrics = metrics
         if not text and not completion_mode:

@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from llama_ccp.config import load_project
+from llama_ccp.config import load_project, load_settings
 from llama_ccp.engine import EngineError, NovelEngine
+from llama_ccp.llm import LlamaClient, _finish_reason
 from llama_ccp.review import parse_review
 from tests.test_llama_ccp import EXAMPLE, FakeEmbedding, FakeLLM
 
@@ -38,6 +39,30 @@ class FakeReviewer:
         if "无视导演" in user:
             return _reject()
         return _pass()
+
+
+_TRUNCATED_REJECTION = (
+    '{"pass": false, "score": 20, "summary": "草稿与导演走向相反，并替他人行动", '
+    '"violations": [{"code": "direction_ignored", "severity": "major", "quote": "无视导演'
+)
+
+
+class SequencedReviewer:
+    """A reviewer that replays a scripted list of replies and records token budgets."""
+
+    model_name = "judge-independent"
+
+    def __init__(self, replies: list[str]):
+        self.replies = list(replies)
+        self.calls: list[dict] = []
+        self.last_metrics: dict = {}
+
+    def chat(self, messages, *, purpose, max_tokens=None, temperature=None, **kwargs):
+        assert purpose == "reviewer"
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        self.calls.append({"purpose": purpose, "messages": messages, "max_tokens": max_tokens})
+        self.last_metrics = {"finish_reason": "length" if reply == _TRUNCATED_REJECTION else "stop"}
+        return reply
 
 
 class IndependentReviewTests(unittest.TestCase):
@@ -189,8 +214,66 @@ class IndependentReviewTests(unittest.TestCase):
         good = parse_review("解释\n" + _pass(88))
         self.assertTrue(good["approved"])
         self.assertEqual(good["score"], 88)
+        # Trailing commentary may itself contain braces; only the first JSON value counts.
+        good_with_note = parse_review(_pass(80) + '\n备注：示例 JSON {"example": true}')
+        self.assertTrue(good_with_note["approved"])
         with self.assertRaises(ValueError):
             parse_review("我觉得还行")
+
+    def test_truncated_review_is_retried_with_a_larger_budget_and_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(tmp)
+            settings = json.loads((project / "settings.json").read_text(encoding="utf-8"))
+            settings["llm"].setdefault("max_tokens", {})["reviewer"] = 120  # legacy tiny budget
+            (project / "settings.json").write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            _, chars = load_project(project)
+            actor = FakeLLM(chars)
+            reviewer = SequencedReviewer([_TRUNCATED_REJECTION, _reject(), _pass(), _pass(), _pass(), _pass()])
+            engine = NovelEngine(project, llm=actor, utility_llm=reviewer, embedding_client=FakeEmbedding())
+            record = engine.step()
+            self.assertEqual(record["independent_review"]["status"], "passed")
+            budgets = [call["max_tokens"] for call in reviewer.calls]
+            # Even an explicit legacy budget is floored to a JSON-safe budget, and a
+            # truncated reply is retried with double the budget.
+            self.assertGreaterEqual(budgets[0], 1600)
+            self.assertEqual(budgets[1], budgets[0] * 2)
+            self.assertTrue(any("格式修复" in call["messages"][1]["content"] for call in reviewer.calls))
+            self.assertTrue(any(t.get("purpose") == "reviewer" and t.get("finish_reason") == "length" for t in engine.state["timings"]))
+            self.assertTrue(any(t.get("purpose") == "reviewer" and t.get("max_tokens") == budgets[1] for t in engine.state["timings"]))
+            self.assertIn("无视导演", reviewer.calls[1]["messages"][1]["content"])
+
+    def test_persistent_invalid_review_fails_closed_with_clear_token_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(tmp)
+            _, chars = load_project(project)
+            reviewer = SequencedReviewer([_TRUNCATED_REJECTION])
+            engine = NovelEngine(project, llm=FakeLLM(chars), utility_llm=reviewer, embedding_client=FakeEmbedding())
+            with self.assertRaises(EngineError) as ctx:
+                engine.step()
+            message = str(ctx.exception)
+            self.assertIn("连续 3 次没有返回可解析的 JSON", message)
+            self.assertIn("本轮尚未保存", message)
+            self.assertIn("max_tokens", message)
+            self.assertEqual(engine.state["rounds"], [])
+            self.assertEqual(len(reviewer.calls), 3)
+            self.assertEqual([call["max_tokens"] for call in reviewer.calls], [1600, 3200, 4096])
+
+    def test_llm_finish_reason_extraction(self):
+        self.assertEqual(_finish_reason({"choices": [{"finish_reason": "length"}]}), "length")
+        self.assertEqual(_finish_reason({"stop_type": "limit"}), "length")
+        self.assertEqual(_finish_reason({"stop_type": "eos"}), "stop")
+        self.assertEqual(_finish_reason({}), "")
+
+    def test_llm_client_exposes_length_finish_reason_in_metrics(self):
+        client = LlamaClient(load_settings(EXAMPLE))
+        client._post_with_retries = lambda *args, **kwargs: {
+            "choices": [{"message": {"content": '{"pass": false'}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 500, "completion_tokens": 480},
+        }
+        text = client.chat([{"role": "user", "content": "审查"}], purpose="reviewer", max_tokens=480)
+        self.assertEqual(text, '{"pass": false')
+        self.assertEqual(client.last_metrics["finish_reason"], "length")
+        self.assertEqual(client.last_metrics["completion_tokens"], 480)
 
 
 if __name__ == "__main__":

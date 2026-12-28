@@ -1,4 +1,4 @@
-"""Character shorthand roster, relation notation, word-time AR(1) state and terrain-anchor bindings.
+"""Character shorthand roster, relation notation, P/H/C word-time AR(1), T semantic beats and terrain-anchor bindings.
 
 Notation:
   roster      L = 林雾                       (pinyin initial; conflicts take next free letter; after Z -> AA, AB ...)
@@ -13,7 +13,6 @@ relations_short.md. Pending events are applied only when the next chapter/fork c
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 import random
@@ -28,8 +27,9 @@ CODE_LEGEND = {
     "symmetric": {"P": "同行", "H": "敌对", "C": "冷淡/疏远"},
     "directed": {"T": "信任/好感", "D": "伤害（累计）", "K": "击杀（一次性）", "R": "救助（累计）"},
     "range": "0–100",
-    "notes": "↔ 表示对称关系；-CODE-> 表示有向关系/事件；K 只生效一次；D/R 可累计；T 为有向当前值；P/H/C 随字数 AR(1) 模型渐变",
-    "ar_formula": "x_t = ρ·x_{t-1} + (1-ρ)·obs_t，ρ = exp(-Δ字数 / tau_words)，obs_t 由当前小说文本关系评估（trust/affinity/tension）给出",
+    "notes": "↔ 表示对称关系；-CODE-> 表示有向关系/事件；K 只生效一次；D/R 可累计；P/H/C 随字数 AR(1) 渐变；T 信任/好感和 D/R 一样由语义节拍驱动，不再按字数衰减",
+    "ar_formula": "P/H/C: x_t = ρ·x_{t-1} + (1-ρ)·obs_t，ρ = exp(-Δ字数 / tau_words)",
+    "semantic_beat_formula": "T: T_t = clamp(T_{t-1} + round((Δtrust + Δaffinity)/2))，只在该章关系评估出现信任/好感语义节拍时执行；无节拍保持原值，字数不驱动 T",
 }
 AR_TAU_WORDS = 800
 PARTY_FILE = "shorthand.json"
@@ -284,6 +284,13 @@ def _fresh_ledger(roster_source: list[dict[str, str]], rows: list[dict[str, Any]
             "last_updated_at": ((existing or {}).get("ar") or {}).get("last_updated_at"),
             "history": list(((existing or {}).get("ar") or {}).get("history") or []),
         },
+        "semantic_beats": {
+            "model": "event-driven semantic beats for T (trust/affinity); no word-time decay",
+            "last_round": int(((existing or {}).get("semantic_beats") or {}).get("last_round", 0) or 0),
+            "last_updated_at": ((existing or {}).get("semantic_beats") or {}).get("last_updated_at"),
+            "consumed_history": list(((existing or {}).get("semantic_beats") or {}).get("consumed_history") or []),
+            "history": list(((existing or {}).get("semantic_beats") or {}).get("history") or []),
+        },
         "history": list((existing or {}).get("history") or []),
     }
     ledger["name_abbreviations"] = name_abbreviation_block(ledger["roster"])
@@ -340,6 +347,17 @@ def ensure_shorthand(project_dir: Path, characters: Any = None, state: dict[str,
             ledger["updated_at"] = _now()
     # Every project's shorthand table carries an explicit 人名缩写表 rule (v0.6.4); older ledgers get it on open.
     ledger["name_abbreviations"] = name_abbreviation_block(ledger.get("roster") or [])
+    # Older ledgers had T under word-time AR. Preserve current T as the baseline
+    # and add the event-driven semantic-beat ledger without replaying old rounds.
+    if not isinstance(ledger.get("semantic_beats"), dict):
+        ledger["semantic_beats"] = {"model": "event-driven semantic beats for T (trust/affinity); no word-time decay", "last_round": 0, "last_updated_at": None, "history": [], "consumed_history": []}
+    # AR history used to copy the entire 190-pair / 380-edge relation table on
+    # every fork (7 snapshots = 433 KB). The live table is already authoritative;
+    # keep only compact round metrics so reads/writes stay constant-size.
+    for item in ((ledger.get("ar") or {}).get("history") or []):
+        if isinstance(item, dict):
+            for heavy in ("pairs", "symmetric_after", "directed_T_after", "directed_T"):
+                item.pop(heavy, None)
     # Existing projects (created before shorthand existed) get bindings for their latest chapter.
     try:
         rounds = rounds or []
@@ -471,13 +489,26 @@ def render_markdown(ledger: dict[str, Any]) -> str:
         lines.append("（无）")
     lines.append("")
     ar = ledger.get("ar") or {}
-    lines.append("## 字数 AR(1) 状态更新")
+    lines.append("## P/H/C 字数 AR(1) 状态更新")
     lines.append("")
     lines.append(f"公式：`{CODE_LEGEND['ar_formula']}`；tau_words = {ar.get('tau_words', AR_TAU_WORDS)}。")
     lines.append(f"当前累计正文字数 {ar.get('last_total_words', 0)}；已更新轮次 {ar.get('last_round', 0)}。")
     last = (ar.get("history") or [None])[-1]
     if last:
         lines.append(f"最近一次：第 {last.get('round')} 章{'·分叉 ' + str(last.get('fork_index')) if last.get('fork_index') else ''}，Δ字数 {last.get('delta_words')}，ρ={last.get('rho')}；旧状态按字数指数衰减并混合剧情观测。")
+    lines.append("")
+    lines.append("## T 信任/好感 · 语义节拍")
+    lines.append("")
+    lines.append(f"公式：`{CODE_LEGEND['semantic_beat_formula']}`。T 不再使用字数 AR(1)；没有关系语义节拍的章节保持原值，字数多少不会稀释 T。")
+    beats_history = ((ledger.get("semantic_beats") or {}).get("history") or [])
+    if beats_history:
+        for item in beats_history[-6:]:
+            for beat in item.get("beats") or []:
+                lines.append(f"- 第 {item.get('round')} 章 · {beat.get('pair')} T {beat.get('before')}→{beat.get('after')}（{beat.get('delta'):+d}）· {' / '.join(beat.get('tags') or [])} · {beat.get('reason', '')}")
+            for held in item.get("held") or []:
+                lines.append(f"- 第 {item.get('round')} 章 · {held.get('pair')} T 保持 · {held.get('why')}")
+    else:
+        lines.append("（尚无新语义节拍；已有 T 值保留为初始基线，等待下一次关系评估节拍。）")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -787,7 +818,12 @@ def apply_pending_events(ledger: dict[str, Any], round_number: int, fork_index: 
 
 
 def ar_update(ledger: dict[str, Any], relations: list[dict[str, Any]], delta_words: int, round_number: int, fork_index: int | None = None) -> dict[str, Any]:
-    """Word-time AR(1) update: x_t = rho*x_{t-1} + (1-rho)*obs(text), rho=exp(-delta_words/tau)."""
+    """Word-time AR(1) for symmetric P/H/C only.
+
+    Directed T (trust/affinity) is deliberately not decayed by word count; its
+    event-driven semantic-beat update lives in semantic_beat_update(). D/R/K
+    stay cumulative/one-shot and are untouched here as well.
+    """
     names = {item["code"]: item["name"] for item in ledger.get("roster") or []}
     order = [item["code"] for item in ledger.get("roster") or []]
     delta = max(0, int(delta_words or 0))
@@ -796,9 +832,7 @@ def ar_update(ledger: dict[str, Any], relations: list[dict[str, Any]], delta_wor
     rho = 1.0 if delta <= 0 else math.exp(-delta / tau)
     words_before = int(ar.get("last_total_words", 0) or 0)
     words_after = words_before + delta
-    sym_before = copy.deepcopy(ledger.get("symmetric") or {})
-    t_before = {key: int(val.get("T", 0) or 0) for key, val in (ledger.get("directed") or {}).items()}
-    changed_pairs = []
+    changed_pairs = 0
     for key, entry in (ledger.get("symmetric") or {}).items():
         parts = key.split("|")
         if len(parts) != 2:
@@ -808,32 +842,18 @@ def ar_update(ledger: dict[str, Any], relations: list[dict[str, Any]], delta_wor
         if row is None:
             continue
         obs = _observations(row.get("trust", 0), row.get("affinity", 0), row.get("tension", 0))
-        updates = {}
         for code in ("P", "H", "C"):
             old = int(entry.get(code, 0) or 0)
             new = _clamp(rho * old + (1.0 - rho) * obs[code]) if delta > 0 else old
             entry[code] = new
-            updates[code] = {"before": old, "obs": obs[code], "after": new}
-        changed_pairs.append({"pair": key, "values": updates})
-    t_updates = []
-    for key, entry in (ledger.get("directed") or {}).items():
-        na, nb = names.get(entry.get("from")), names.get(entry.get("to"))
-        row = _pair_for_names(na, nb, relations) if na and nb else None
-        if row is None:
-            continue
-        obs = _observations(row.get("trust", 0), row.get("affinity", 0), row.get("tension", 0))["T"]
-        old = int(entry.get("T", 0) or 0)
-        new = _clamp(rho * old + (1.0 - rho) * obs) if delta > 0 else old
-        entry["T"] = new
-        t_updates.append({"from": entry.get("from"), "to": entry.get("to"), "before": old, "obs": obs, "after": new})
+            changed_pairs += int(new != old)
     history = {
         "round": int(round_number), "fork_index": fork_index, "delta_words": delta,
         "words_before": words_before, "words_after": words_after, "tau_words": tau,
         "rho": round(rho, 6), "updated_at": _now(),
-        "formula": "x_t = rho*x_{t-1} + (1-rho)*obs_t; rho = exp(-delta_words/tau_words)",
-        "symmetric_after": {key: {"P": val.get("P"), "H": val.get("H"), "C": val.get("C")} for key, val in (ledger.get("symmetric") or {}).items()},
-        "directed_T_after": {key: val.get("T") for key, val in (ledger.get("directed") or {}).items()},
-        "pairs": changed_pairs, "directed_T": t_updates,
+        "scope": ["P", "H", "C"],
+        "formula": "P/H/C x_t = rho*x_{t-1} + (1-rho)*obs_t; rho = exp(-delta_words/tau_words)",
+        "pairs_updated": changed_pairs, "directed_T_unchanged": True,
     }
     ar.setdefault("history", []).append(history)
     if len(ar["history"]) > 120:
@@ -843,6 +863,96 @@ def ar_update(ledger: dict[str, Any], relations: list[dict[str, Any]], delta_wor
     ar["last_updated_at"] = history["updated_at"]
     ledger.setdefault("history", []).append({"at": history["updated_at"], "source": "word-ar", "round": int(round_number), "fork_index": fork_index, "delta_words": delta, "rho": round(rho, 6), "words_after": words_after})
     return history
+
+
+def _round_half_away(value: float) -> int:
+    return int(math.floor(value + 0.5)) if value >= 0 else int(math.ceil(value - 0.5))
+
+
+def _semantic_tags(reason: str, valence: float, tension_delta: float) -> list[str]:
+    positive = ("信任", "默契", "配合", "关心", "照顾", "坦诚", "道歉", "歉意", "帮助", "支持", "理解", "认可", "亲近", "温暖", "和解", "保护", "并肩", "可靠", "顺畅", "照应", "掩护")
+    negative = ("怀疑", "警惕", "戒备", "背叛", "欺骗", "隐瞒", "伤害", "冒犯", "不满", "疏远", "冷淡", "敌意", "对抗", "冲突", "争执", "威胁", "厌恶")
+    tags = []
+    tags += [w for w in positive if w in reason][:4]
+    tags += [w for w in negative if w in reason][:4]
+    if valence > 0: tags.append("信任/好感升温")
+    elif valence < 0: tags.append("信任/好感降温")
+    if tension_delta < 0: tags.append("张力缓和")
+    elif tension_delta > 0: tags.append("张力升高")
+    return list(dict.fromkeys(tags)) or ["中性语义节拍"]
+
+
+def semantic_beat_update(
+    ledger: dict[str, Any], relations: list[dict[str, Any]], relation_history: list[dict[str, Any]] | None,
+    round_number: int, fork_index: int | None = None,
+) -> dict[str, Any]:
+    """Replace T's old word-time AR with discrete semantic beats.
+
+    Each new relation-evaluator record for this chapter/fork is one semantic
+    beat. Only changes to trust/affinity move T, by the rounded mean of those
+    two deltas. P/H/C, D/R/K are untouched. T changes only when a beat exists:
+    a chapter's word count can never dilute or pull T on its own.
+    History indices already consumed are remembered so re-finalizing the same
+    chapter cannot apply a beat twice.
+    """
+    sb = ledger.setdefault("semantic_beats", {"model": "event-driven semantic beats for T (trust/affinity); no word-time decay", "last_round": 0, "history": [], "consumed_history": []})
+    history = list(relation_history or [])
+    def _evidence_id(index: int, item: dict[str, Any]) -> str:
+        ds = item.get("deltas") or {}
+        return json.dumps([index, int(item.get("round") or 0), int(item.get("fork_index") or 0), str(item.get("key") or ""), ds.get("trust"), ds.get("affinity"), ds.get("tension"), str(item.get("reason") or "")[:80]], ensure_ascii=False, sort_keys=True)
+    consumed = {str(x) for x in (sb.get("consumed_history") or [])}
+    wanted_fork = int(fork_index or 0)
+    new_entries = []
+    for idx, item in enumerate(history):
+        if not isinstance(item, dict) or _evidence_id(idx, item) in consumed: continue
+        if int(item.get("round") or 0) != int(round_number): continue
+        if int(item.get("fork_index") or 0) != wanted_fork: continue
+        new_entries.append((idx, item))
+    record: dict[str, Any] = {
+        "round": int(round_number), "fork_index": (int(fork_index) if fork_index else None), "updated_at": _now(),
+        "model": "semantic_beats", "word_clock_dependent": False,
+        "formula": CODE_LEGEND["semantic_beat_formula"], "beats": [], "held": [],
+    }
+    if not new_entries:
+        return record
+    # Aggregate duplicate evaluator records for the same pair in this round/fork into one beat.
+    grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, item in new_entries:
+        key = str(item.get("key") or "").strip()
+        if key: grouped.setdefault(key, []).append((idx, item))
+    names = {item.get("code"): item.get("name") for item in ledger.get("roster") or []}
+    for key, items in grouped.items():
+        deltas = {"trust": 0.0, "affinity": 0.0, "tension": 0.0}
+        reasons = []
+        for _, item in items:
+            for dim in deltas:
+                val = (item.get("deltas") or {}).get(dim)
+                if isinstance(val, (int, float)) and not isinstance(val, bool): deltas[dim] += float(val)
+            if item.get("reason"): reasons.append(str(item["reason"]))
+        trust_d, affinity_d, tension_d = deltas["trust"], deltas["affinity"], deltas["tension"]
+        valence = (trust_d + affinity_d) / 2.0
+        delta_t = _round_half_away(valence)
+        if delta_t == 0:
+            record["held"].append({"pair": key, "delta_t": 0, "evidence_deltas": {"trust": trust_d, "affinity": affinity_d, "tension": tension_d}, "reason": "；".join(reasons), "why": "本轮没有足以推动好感/信任的语义节拍（仅张力变化或净变化为0），T保持原值"})
+            continue
+        names_pair = set(key.split("|"))
+        affected = False
+        for code_key, entry in (ledger.get("directed") or {}).items():
+            if {names.get(entry.get("from")), names.get(entry.get("to"))} != names_pair: continue
+            before, after = int(entry.get("T", 0) or 0), _clamp(int(entry.get("T", 0) or 0) + delta_t)
+            entry["T"] = after; affected = True
+            record["beats"].append({"pair": key, "edge": code_key, "from": entry.get("from"), "to": entry.get("to"), "before": before, "after": after, "delta": after - before, "requested": delta_t,
+                                    "evidence_deltas": {"trust": trust_d, "affinity": affinity_d, "tension": tension_d}, "tags": _semantic_tags("；".join(reasons), valence, tension_d), "reason": "；".join(reasons)[:800], "source": str(items[0][1].get("source") or "model")})
+        if not affected:
+            record["held"].append({"pair": key, "delta_t": delta_t, "why": "该关系对没有对应的有向 T 条目"})
+    sb["consumed_history"] = sorted(consumed | {_evidence_id(idx, item) for idx, item in new_entries})[-2000:]
+    if record["beats"] or record["held"]:
+        sb.setdefault("history", []).append(record)
+        sb["history"] = sb["history"][-120:]
+        sb["last_round"] = max(int(sb.get("last_round") or 0), int(round_number))
+        sb["last_updated_at"] = record["updated_at"]
+        ledger.setdefault("history", []).append({"at": record["updated_at"], "source": "semantic-beat", "round": int(round_number), "fork_index": fork_index, "beats": [{"pair": b["pair"], "delta": b["delta"]} for b in record["beats"]], "held": len(record["held"])})
+    return record
 
 
 def valid_anchors(terrain_meta: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -996,7 +1106,7 @@ def prompt_context(ledger: dict[str, Any], bindings_entry: dict[str, Any] | None
             lines.append("【人物 ↔ 地形锚点绑定（A @ structures/...）】")
             lines.extend(f"- {item}" for item in anchor_lines)
             lines.append("请让人物的行动、受阻、观察或记忆与各自绑定的地形锚点发生具体关联（例如被地标修饰影响、受危险地形限制、借助环境物件行动）。")
-    lines.append("关系数值 0–100，由字数 AR(1) 模型随正文推进与剧情观测更新；D/R 可累计、K 一次性。")
+    lines.append("关系数值 0–100；P/H/C 由字数 AR(1) 更新；T(信任/好感)由语义节拍按关系评估中的信任/好感变化更新，不随字数衰减；D/R 可累计、K 一次性。")
     return "\n".join(lines)
 
 
@@ -1008,6 +1118,8 @@ def compact_prompt_context(
     events: list[dict[str, Any]] | None = None,
     terrain_meta: dict[str, Any] | None = None,
     focus_names: list[str] | tuple[str, ...] | None = None,
+    *,
+    ego_name: str | None = None,
 ) -> str:
     """Compact prompt dialect: codes + positional values instead of repeated labels.
 
@@ -1016,37 +1128,67 @@ def compact_prompt_context(
     lines stay human-readable and keep the existing event notation verbatim.
     """
     all_roster = ledger.get("roster") or []
+    ego_code = next(
+        (str(item.get("code") or "") for item in all_roster if item.get("name") == ego_name),
+        "",
+    ) if ego_name else ""
     focus = {str(name) for name in focus_names} if focus_names is not None else None
     if focus is not None:
         # Only onstage actors get the cast-scoped compact block. If forced event
         # lines mention extra codes, include those roster entries too so every
         # code in the event remains understandable.
         pending_now = events if events is not None else (ledger.get("pending_events") or [])
-        pending_text = " ".join(str(item.get("line") or "") for item in pending_now)
-        import re as _re
-        extra_codes = set(_re.findall(r"\b[A-Z]{1,3}\b", pending_text))
+        # Read the parsed endpoints.  A regex over the notation would also match
+        # the operator letters D/R/K/T/P/H/C when they happen to be real roster
+        # codes (e.g. "L -D(15)-> S" used to pull in the character whose code
+        # is D), silently expanding the cast subgraph to unrelated people.
+        extra_codes: set[str] = set()
+        for event in pending_now:
+            if not isinstance(event, dict):
+                continue
+            for key in ("from", "to"):
+                code = str(event.get(key) or "").strip().upper()
+                if code:
+                    extra_codes.add(code)
         roster = [item for item in all_roster if item.get("name") in focus or item.get("code") in extra_codes]
-        focus_codes = {item["code"] for item in roster}
+        scene_codes = {item["code"] for item in roster}
+        # An actor also receives their own ego star (every edge incident to their
+        # character, including offstage people).  Keep the roster complete only
+        # for that case; the scene-induced edges still use scene_codes, not the
+        # enlarged roster, otherwise the scope would silently become all-pairs.
+        if ego_code:
+            roster = list(all_roster)
+        focus_codes: set[str] | None = scene_codes
     else:
         roster = all_roster
         focus_codes = None
     by_code = {item["code"]: item["name"] for item in roster}
     lines = [
-        "【人物速记表（代号用于你内部理解；正文里必须写人物全名，不要输出字母代号）】",
+        (
+            "【人物速记表（代号用于你内部理解；正文里必须写人物全名，不要输出字母代号；演员专属=你的全部关系 ∪ 本轮同场关系）】"
+            if ego_code else
+            "【人物速记表（代号用于你内部理解；正文里必须写人物全名，不要输出字母代号）】"
+        ),
         "人物代号：" + "  ".join(f"{item['code']}={item['name']}" for item in roster),
         "关系码：P=同行 H=敌对 C=冷淡/疏远；↔=对称；→=有向；T=信任/好感 D=伤害累计 K=击杀 R=救助累计。数值0–100。",
     ]
+    if ego_code:
+        lines.append(f"你的角色：{ego_name}（代号{ego_code}）。以下关系=你的全部对外关系 ∪ 本轮同场角色间的关系。")
+    def in_scope(a: str, b: str) -> bool:
+        if focus_codes is None:
+            return True
+        return (a in focus_codes and b in focus_codes) or bool(ego_code and (a == ego_code or b == ego_code))
     sym_bits = []
     for key, values in (ledger.get("symmetric") or {}).items():
         parts = key.split("|")
-        if len(parts) == 2 and (focus_codes is None or (parts[0] in focus_codes and parts[1] in focus_codes)):
+        if len(parts) == 2 and in_scope(parts[0], parts[1]):
             sym_bits.append(f"{parts[0]}↔{parts[1]} P{values.get('P', 0)} H{values.get('H', 0)} C{values.get('C', 0)}")
     if sym_bits:
         lines.append("对称｜" + "；".join(sym_bits) + "。")
     dir_bits = []
     for values in (ledger.get("directed") or {}).values():
         a, b = values.get("from"), values.get("to")
-        if not a or not b or (focus_codes is not None and (a not in focus_codes or b not in focus_codes)):
+        if not a or not b or not in_scope(str(a), str(b)):
             continue
         bits = [f"T{values.get('T', 0)}"]
         if int(values.get("D", 0)) > 0:
@@ -1077,7 +1219,98 @@ def compact_prompt_context(
             lines.append("【人物 ↔ 地形锚点绑定（A @ structures/...）】")
             lines.extend(f"- {item}" for item in anchor_lines)
             lines.append("请让人物的行动、受阻、观察或记忆与各自绑定的地形锚点发生具体关联。")
-    lines.append("关系数值由字数 AR(1) 随正文推进与剧情观测更新；D/R 可累计、K 一次性。")
+    lines.append("P/H/C 由字数 AR(1) 更新；T 信任/好感由语义节拍更新、不随字数衰减；D/R 可累计、K 一次性。")
+    return "\n".join(lines)
+
+
+def casting_prompt_context(
+    ledger: dict[str, Any], events: list[dict[str, Any]] | None = None,
+    terrain_meta: dict[str, Any] | None = None, *, per_character: int = 2,
+    bindings_entry: dict[str, Any] | None = None, anchor_names: list[str] | tuple[str, ...] | None = None,
+) -> str:
+    """Token-light shorthand view for the casting director.
+
+    Casting only needs to know who exists and each candidate's strongest bond
+    (P) / conflict (H); it does not need 190 symmetric triples plus 380 T rows.
+    The previous view still emitted ~30 symmetric + ~60 directed rows (~1.1k
+    tokens).  This view keeps every roster code, one top-P and one top-H mate
+    per character, every non-zero D/R/K history edge, pending events and the
+    current-scope anchors.  Nothing is invented: it is a strict digest of the
+    same ledger.  Actors, narrators and the reviewer still receive their own
+    full onstage compact view (``compact_prompt_context``).
+    """
+    roster = ledger.get("roster") or []
+    by_code = {item.get("code"): item.get("name") for item in roster}
+    symmetric = ledger.get("symmetric") or {}
+    directed = ledger.get("directed") or {}
+    top_k = max(1, int(per_character) // 2)
+    lines = [
+        "【人物速记表·导演速记｜关系码：P=同行 H=敌对；数值0–100，只用于选角，正文一律写全名】",
+        "人物代号：" + "；".join(f"{item.get('code')}={item.get('name')}" for item in roster),
+    ]
+    # Pick the top-k P neighbours and top-k H neighbours of every character, then
+    # de-duplicate by unordered pair.  This is the minimum union that still
+    # preserves every character's top-k bond/conflict list (P and H are symmetric,
+    # so printing both B→W and W→B would spend twice the tokens for one fact).
+    p_edges: dict[tuple[str, str], int] = {}
+    h_edges: dict[tuple[str, str], int] = {}
+    for item in roster:
+        code = str(item.get("code") or "")
+        mates: list[tuple[str, dict[str, Any]]] = []
+        for key, vals in symmetric.items():
+            parts = str(key).split("|")
+            if len(parts) != 2 or code not in parts:
+                continue
+            mates.append((parts[1] if parts[0] == code else parts[0], vals or {}))
+        if not mates:
+            continue
+        for dim, target in (("P", p_edges), ("H", h_edges)):
+            ranked = sorted(mates, key=lambda pair: (int(pair[1].get(dim, 0) or 0), pair[0]), reverse=True)
+            for other, vals in ranked[:top_k]:
+                score = int(vals.get(dim, 0) or 0)
+                if score <= 0:
+                    continue
+                pair = (code, other) if code <= other else (other, code)
+                target[pair] = max(target.get(pair, 0), score)
+    if p_edges:
+        lines.append("亲P｜" + " ".join(f"{a}{b}{score}" for (a, b), score in sorted(p_edges.items(), key=lambda item: (-item[1], item[0]))))
+    if h_edges:
+        lines.append("敌H｜" + " ".join(f"{a}{b}{score}" for (a, b), score in sorted(h_edges.items(), key=lambda item: (-item[1], item[0]))))
+    edges: list[str] = []
+    for values in directed.values():
+        damage = int(values.get("D", 0) or 0)
+        rescue = int(values.get("R", 0) or 0)
+        kills = int(values.get("K", 0) or 0)
+        if not damage and not rescue and not kills and not values.get("killed"):
+            continue
+        bits: list[str] = []
+        if damage:
+            bits.append(f"伤{damage}")
+        if rescue:
+            bits.append(f"救{rescue}")
+        if kills or values.get("killed"):
+            bits.append("杀" if values.get("killed") else f"杀{kills}")
+        edges.append(f"{values.get('from')}→{values.get('to')} {' '.join(bits)}")
+    if edges:
+        lines.append("历史｜" + "；".join(edges))
+    pending = events if events is not None else (ledger.get("pending_events") or [])
+    if pending:
+        lines.append("【本轮必须写进剧情的关系事件（按顺序发生，事出有因）】")
+        lines.extend(f"- {event.get('line')}  （{event.get('explanation') or describe_event(event, ledger)}）" for event in pending)
+    else:
+        lines.append("本轮没有强制关系事件。")
+    if bindings_entry and anchor_names is not None:
+        keep = {item.get("code") for item in roster if item.get("name") in set(anchor_names)}
+        anchor_lines = []
+        for code, anchor in (bindings_entry.get("bindings") or {}).items():
+            if code not in keep:
+                continue
+            desc = (bindings_entry.get("anchors") or {}).get(code, {}).get("description") or anchor
+            anchor_lines.append(f"{code}({by_code.get(code, '?')}) @ {anchor} ［{desc}］")
+        if anchor_lines:
+            lines.append("【人物 ↔ 地形锚点绑定】")
+            lines.extend(f"- {item}" for item in anchor_lines)
+    lines.append("亲P/敌H为每人按数值取最强的前若干条无向边（每条只记一次），只作选角参考；关系评估只针对正文实际在场配对。")
     return "\n".join(lines)
 
 
@@ -1097,14 +1330,6 @@ def notation_hash(ledger: dict[str, Any]) -> str:
     import hashlib
     payload = json.dumps({"symmetric": ledger.get("symmetric"), "directed": ledger.get("directed"), "roster": ledger.get("roster")}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
-
-
-def normalize_legacy_bindings(ledger: dict[str, Any]) -> None:
-    """Keep only known character codes in current bindings (called defensively after roster sync)."""
-    codes = {item["code"] for item in ledger.get("roster") or []}
-    bindings = ledger.get("bindings") or {}
-    current = bindings.get("current") or {}
-    bindings["current"] = {code: anchor for code, anchor in current.items() if code in codes}
 
 
 def ledger_for_api(ledger: dict[str, Any], terrain_meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1129,9 +1354,9 @@ def ledger_for_api(ledger: dict[str, Any], terrain_meta: dict[str, Any] | None =
         "pending_events": ledger.get("pending_events") or [],
         "events_log": (ledger.get("events_log") or [])[-80:],
         "ar": ledger.get("ar") or {},
+        "semantic_beats": ledger.get("semantic_beats") or {"model": "event-driven semantic beats for T (trust/affinity); no word-time decay", "last_round": 0, "history": [], "consumed_history": []},
         "history": (ledger.get("history") or [])[-30:],
         "notation": render_notation(ledger),
-        "markdown": render_markdown(ledger),
         "available_anchors": anchors,
         "anchor_terrain": {"id": (terrain_meta or {}).get("id"), "name": (terrain_meta or {}).get("name"), "chapter": (terrain_meta or {}).get("chapter")} if terrain_meta else None,
         "next_round": 1,

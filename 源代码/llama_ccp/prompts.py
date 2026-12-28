@@ -62,24 +62,6 @@ def render_character_full(character: Character, description: str = "") -> str:
     return "\n".join(lines)
 
 
-def render_character_public(character: Character, include_secret: bool = False) -> str:
-    rows: list[tuple[str, str]] = [
-        ("身份", character.role),
-        ("性别", character.gender),
-        ("年龄", character.age),
-        ("外貌", character.appearance),
-        ("性格", character.personality),
-        ("说话方式", character.voice),
-        ("目标", character.goal),
-        ("秘密", character.secret),
-        ("人际关系", character.relationships),
-        ("聚光权重", f"{character.spotlight:g}"),
-    ]
-    lines = [f"- {character.name}"]
-    lines.extend(f"  {label}：{value}" for label, value in rows if value and (include_secret or label not in ("秘密", "目标", "人际关系")))
-    return "\n".join(lines)
-
-
 def render_short_sketch(character: Character) -> str:
     who = character.role + (f"，{character.gender}" if character.gender else "")
     bits = [f"{character.name}（{who}）"]
@@ -105,7 +87,7 @@ def _messages(system: str, user: str) -> list[dict[str, str]]:
 
 
 def build_description_messages(
-    project: Project, character: Character, generation: dict[str, Any]
+    project: Project, character: Character, generation: dict[str, Any], shorthand_context: str = ""
 ) -> list[dict[str, str]]:
     system = (
         "你是一位擅长人物速写的中文小说家，文字精准、克制、有画面感、不落俗套。"
@@ -116,6 +98,7 @@ def build_description_messages(
             render_world_bible(project),
             render_style(project),
             render_character_full(character),
+            shorthand_context,
             "\n".join(
                 [
                     f"【任务】请为角色「{character.name}」写一段约 {generation['description_chars']} 字的肖像与神态速写，供小说创作时参考。",
@@ -157,7 +140,9 @@ def build_director_messages(
     )
     cast_line = "、".join(f"{item.name}（{item.role}）" for item in cast)
     cast_names = "、".join(item.name for item in cast)
-    cast_profiles = "\n".join(render_character_public(item, include_secret=True) for item in cast)
+    # Shorthand-engine rule: every director (casting or fork) reads compact
+    # sketches. Full cards stay with the actor who actually plays the role.
+    cast_profiles = "\n".join(render_short_sketch(item) for item in cast)
     if fork_context:
         number = fork_context["number"]
         current_chars = fork_context["current_chars"]
@@ -220,8 +205,8 @@ def build_director_messages(
         ]
     candidates = ""
     if allow_cast_selection and not fork_context:
-        candidates = "【全部候选人物（可从中选择本轮出场）】\n" + "\n".join(
-            f"- {item.name}（{item.role}；聚光权重 {item.spotlight:g}）：{item.personality[:64]}"
+        candidates = "【全部候选人物（速记候选；可从中选择本轮出场）】\n" + "\n".join(
+            f"- {item.name}（{item.role.split('；')[0][:18]}｜★{item.spotlight:g}｜{item.personality[:20]}）"
             for item in characters
         )
     user_parts = [
@@ -513,6 +498,8 @@ def build_reviewer_messages(
         '{"code": "direction_ignored|direction_contradicted|event_outcome_violated|other_character_controlled|outsider_entered|role_break|setting_violated|continuity_violated|other",'
         ' "severity": "major|minor", "quote": "草稿原句（最多50字）", "reason": "为什么违规", "fix": "具体怎么改"}]}\n'
         "pass 必须是 JSON 布尔值；有 major 违规必须 pass=false。没有发现问题则 pass=true、violations=[]。score 为 0–100 整数。"
+        "输出必须紧凑：最多 4 条 violations，summary 不超过 80 字，每条 quote 不超过 30 字、reason 与 fix 各不超过 60 字；"
+        "只保留最重要的问题，不要复述整段草稿，务必写完闭合引号和括号。"
     )
     return _messages(system, materials + "\n\n" + rules + "\n" + schema)
 
@@ -522,6 +509,7 @@ def build_summary_messages(
     old_summary: str,
     round_record: dict[str, Any],
     generation: dict[str, Any],
+    shorthand_context: str = "",
 ) -> list[dict[str, str]]:
     system = (
         "你是一部小说的前情记录员，只做客观、紧凑的剧情摘要。"
@@ -531,6 +519,7 @@ def build_summary_messages(
         [
             f"作品：《{project.title}》",
             "【已有前情提要】\n" + (old_summary.strip() or "（无）"),
+            shorthand_context,
             "\n".join(
                 [
                     f"【新增章节】第 {round_record['number']} 章",
@@ -558,12 +547,13 @@ def build_relations_messages(
     relations: list[dict[str, Any]],
     record: dict[str, Any],
     max_delta: int,
+    shorthand_context: str = "",
 ) -> list[dict[str, str]]:
     system = (
         "你是严谨的人物关系分析师，只根据正文中实际发生过的互动做判断。"
         "你只输出一个合法的 JSON 对象，不要 Markdown 代码块，不要解释。"
     )
-    relation_lines = "\n".join(
+    relation_lines = shorthand_context or "\n".join(
         f"- {row['a']}|{row['b']}：trust={row['trust']}, affinity={row['affinity']}, tension={row['tension']}"
         + (f"；备注：{row['note']}" if row.get("note") else "")
         for row in relations
@@ -571,7 +561,7 @@ def build_relations_messages(
     user = "\n\n".join(
         [
             f"作品：《{project.title}》",
-            "人物：" + "、".join(f"{c.name}（{c.role}）" for c in characters),
+            ("" if shorthand_context else "人物：" + "、".join(f"{c.name}（{c.role}）" for c in characters)),
             "【当前人物关系数值】三项范围都是 -100 到 100：trust=信任，affinity=好感/亲近，tension=张力/对抗。\n" + relation_lines,
             "\n".join(
                 [
@@ -585,7 +575,7 @@ def build_relations_messages(
             ),
             "\n".join(
                 [
-                    f"【任务】根据正文中实际发生的互动，为每一对人物给出关系变化量 delta（整数，范围 -{max_delta} 到 +{max_delta}）。",
+                    f"【任务】根据正文中实际发生的互动，只对上面人物关系表中列出的角色对给出关系变化量 delta（整数，范围 -{max_delta} 到 +{max_delta}）；未列出的角色对不要输出。",
                     "没有互动或没有明显变化的角色对可以省略；不要臆测正文以外的发展，也不要因为人物独白就大幅改变数值。",
                     "只输出一个 JSON 对象，键必须是上面出现的角色对（例如 \"林雾|沈砚\"），值包含 trust、affinity、tension、reason；没有变化就输出 {}。",
                     '示例：{"林雾|沈砚":{"trust":-3,"affinity":0,"tension":6,"reason":"沈砚回避关键问题，林雾更加戒备"}}',

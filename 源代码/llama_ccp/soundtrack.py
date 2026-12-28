@@ -12,6 +12,8 @@ from typing import Any
 
 import numpy as np
 
+from . import music_library
+
 SR = 48000
 
 
@@ -116,20 +118,53 @@ def ensure_soundtrack(project_dir: Path, episode: dict[str, Any]) -> dict[str, A
     bgm_path = base / "雾钟夜想-bgm.wav"
     # Regenerate if missing or timeline length changed by more than half a second.
     old = episode.get("soundtrack") or {}
-    if not bgm_path.is_file() or abs(float(old.get("duration") or 0) - total) > .5:
-        _write(bgm_path, make_bgm(total + 0.8)); old["duration"] = total
+    selected_info = episode.get("music") if isinstance(episode.get("music"), dict) else {}
+    selected = music_library.get_track(project_dir, str(selected_info.get("track_id") or "")) if selected_info.get("track_id") else None
+    bgm_source = "generated"
+    bgm_title = "雾钟夜想 · 原创合成氛围配乐"
+    bgm_volume = 0.16
+    bgm_track_id = ""
+    bgm_track_signature: list[Any] = []
+    if selected:
+        # External library music: build an exact-duration looped timeline so
+        # both Jianying and the dynamic-comic renderer can consume plain WAV.
+        timeline = base / "library-bgm-timeline.wav"
+        bgm_rel = f"comic/episodes/{episode['id']}/soundtrack/{timeline.name}"
+        source_path = Path(project_dir) / str(selected["path"])
+        try:
+            stat = source_path.stat()
+            signature = [str(selected["id"]), int(stat.st_size), int(stat.st_mtime_ns), round(total, 3)]
+        except OSError:
+            signature = [str(selected["id"]), 0, 0, round(total, 3)]
+        if (not timeline.is_file() or old.get("bgm_source") != "library" or old.get("bgm_track_id") != selected["id"]
+                or old.get("bgm_track_signature") != signature):
+            decoded = music_library.decode_audio_mono(source_path, SR)
+            _write(timeline, music_library.loop_to_duration(decoded, SR, total))
+        bgm_source = "library"; bgm_title = str(selected.get("title") or source_path.stem)
+        bgm_volume = max(0.0, min(1.0, float(selected_info.get("volume") or 0.16)))
+        bgm_track_id = str(selected["id"]); bgm_track_signature = signature
+    else:
+        bgm_rel = f"comic/episodes/{episode['id']}/soundtrack/{bgm_path.name}"
+        if not bgm_path.is_file() or abs(float(old.get("duration") or 0) - total) > .5:
+            _write(bgm_path, make_bgm(total + 0.8))
     sfx_records = []
+    old_sfx = {str(x.get("shot_id") or ""): x for x in old.get("sfx") or [] if isinstance(x, dict)}
     for shot in shots:
         sid = str(shot.get("id") or ""); label = str(shot.get("sfx") or "").strip()
         length = round(max(.85, min(3.5, float(shot.get("duration") or 2) * .42)), 3)
         path = base / "sfx" / f"{sid}-sfx.wav"
-        if not path.is_file() or any(x.get("shot_id") == sid and x.get("label") != label for x in old.get("sfx") or []):
+        previous = old_sfx.get(sid) or {}
+        if not path.is_file() or previous.get("label") != label:
             audio, tags = make_sfx(label, length, sum(ord(c) for c in sid) + len(label))
             _write(path, audio)
         else:
-            _, tags = make_sfx(label, length, sum(ord(c) for c in sid) + len(label))
+            tags = list(previous.get("tags") or [])
+            if not tags:
+                _, tags = make_sfx(label, length, sum(ord(c) for c in sid) + len(label))
         sfx_records.append({"shot_id": sid, "label": label, "tags": tags, "path": f"comic/episodes/{episode['id']}/soundtrack/sfx/{sid}-sfx.wav", "duration": length})
-    episode["soundtrack"] = {"bgm": f"comic/episodes/{episode['id']}/soundtrack/{bgm_path.name}", "bgm_title": "雾钟夜想 · 原创合成氛围配乐", "duration": total, "sfx": sfx_records, "loudness": {"voice": 1.0, "sfx": 0.52, "bgm": 0.16}, "generated_at": time_string()}
+    episode["soundtrack"] = {"bgm": bgm_rel, "bgm_title": bgm_title, "bgm_source": bgm_source, "bgm_track_id": bgm_track_id,
+                             "bgm_track_signature": bgm_track_signature, "bgm_volume": bgm_volume, "duration": total,
+                             "sfx": sfx_records, "loudness": {"voice": 1.0, "sfx": 0.52, "bgm": bgm_volume}, "generated_at": time_string()}
     return episode["soundtrack"]
 
 

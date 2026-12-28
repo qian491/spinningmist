@@ -201,53 +201,21 @@ def _vision_chat(client: Any, system_prompt: str, prompt: str, png_bytes: bytes)
     return str(content or "")
 
 
-def render_terrain_png(meta: dict[str, Any], width: int = 960, height: int = 540, yaw: float = 0.65, pitch: float = 0.32) -> bytes:
-    """Deterministic 2D projection render of the 3DGS preview for inspection/download."""
-    from PIL import Image, ImageDraw, ImageFilter
+def render_terrain_png(meta: dict[str, Any], width: int = 960, height: int = 540, yaw: float = 0.62, pitch: float = 0.16,
+                       *, ply_bytes: bytes | None = None, distance: float | None = None,
+                       target_y: float | None = None) -> bytes:
+    """Cinematic full-3DGS render (falls back to embedded preview if no PLY bytes).
 
-    points = meta.get("preview") or []
-    w, h = int(width), int(height)
-    image = Image.new("RGB", (w, h), (10, 20, 31))
-    # background vertical gradient + horizon glow
-    bg = Image.new("RGB", (w, h))
-    bd = ImageDraw.Draw(bg)
-    for y in range(h):
-        t = y / max(1, h - 1)
-        color = (int(11 + 10 * t), int(22 + 12 * t), int(34 + 13 * t))
-        bd.line([(0, y), (w, y)], fill=color)
-    image = bg
-    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse([w * 0.36, h * 0.18, w * 0.76, h * 0.62], fill=(110, 170, 210, 34))
-    glow = glow.filter(ImageFilter.GaussianBlur(64))
-    image = Image.alpha_composite(image.convert("RGBA"), glow).convert("RGB")
-    cy, sy, cp, sp = __import__("math").cos(yaw), __import__("math").sin(yaw), __import__("math").cos(pitch), __import__("math").sin(pitch)
-    scale = min(w, h) * 0.44
-    projected = []
-    for p in points:
-        x = p.get("x", 0.0) * cy - p.get("z", 0.0) * sy
-        z = p.get("x", 0.0) * sy + p.get("z", 0.0) * cy
-        y = p.get("y", 0.0) * cp - z * sp
-        z = p.get("y", 0.0) * sp + z * cp
-        depth = 1.18 - z * 0.26
-        sx = w / 2 + x * scale / depth
-        sy2 = h * 0.60 - y * scale / depth
-        projected.append((z, sx, sy2, p, depth))
-    projected.sort(key=lambda item: item[0])
-    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    for z, sx, sy2, p, depth in projected:
-        radius = max(2.0, p.get("s", 0.04) * scale * 2.2 / (1.3 - z * 0.25))
-        alpha = int(max(20, min(235, p.get("o", 0.8) * 255 * (1 - max(0.0, z) * 0.32) * 0.9)))
-        color = (int(max(0, min(255, p.get("r", 0.5) * 255))), int(max(0, min(255, p.get("g", 0.5) * 255))), int(max(0, min(255, p.get("b", 0.5) * 255))), alpha)
-        ld.ellipse([sx - radius, sy2 - radius, sx + radius, sy2 + radius], fill=color)
-    layer = layer.filter(ImageFilter.GaussianBlur(1.1))
-    image = Image.alpha_composite(image.convert("RGBA"), layer).convert("RGB")
-    draw = ImageDraw.Draw(image)
-    draw.text((14, h - 20), f"3DGS procedural render · {meta.get('gaussians')} gaussians · {meta.get('archetype', '')} · chapter {meta.get('chapter', '')} · yaw={yaw:.2f} pitch={pitch:.2f}", fill=(190, 210, 225))
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
-    return buffer.getvalue()
+    The heavy lifting lives in :mod:`llama_ccp.terrain_render`; it projects full
+    anisotropic covariance ellipses, depth-sorts and alpha-composites every
+    splat, then adds sky, directional lighting, mist, bloom and filmic grading.
+    """
+    from .terrain_render import render_terrain_png as _cinematic_render
+
+    return _cinematic_render(
+        meta, width=width, height=height, yaw=yaw, pitch=pitch,
+        ply_bytes=ply_bytes, distance=distance, target_y=target_y,
+    )
 
 
 def inspect_terrain(
@@ -277,7 +245,12 @@ def inspect_terrain(
     png: bytes | None = None
     if mode == "vision":
         from .terrain_inspect import render_terrain_png as _render
-        png = _render(meta)
+        ply_path = Path(project_dir) / "terrain" / f"chapter-{int(chapter)}.ply"
+        try:
+            ply_bytes = ply_path.read_bytes() if ply_path.is_file() else None
+        except OSError:
+            ply_bytes = None
+        png = _render(meta, width=1280, height=720, ply_bytes=ply_bytes, distance=3.05, target_y=0.34)
         reply = _vision_chat(client, SYSTEM_PROMPT, user_prompt, png)
     else:
         reply = client.chat(

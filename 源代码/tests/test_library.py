@@ -65,16 +65,16 @@ class LibraryApiTests(unittest.TestCase):
     def test_static_library_ui_and_initial_payload(self):
         with urllib.request.urlopen(self.base + "/", timeout=10) as response:
             html = response.read().decode("utf-8")
-        for token in ('id="tab-library"', 'id="open-create-modal"', 'id="library-search"', 'id="modal-backdrop"', 'data-tab="library"'):
+        for token in ('id="sidebar"', '/ide/app.js', '/ide/theme.css'):
             self.assertIn(token, html)
-        with urllib.request.urlopen(self.base + "/static/app.js", timeout=10) as response:
+        with urllib.request.urlopen(self.base + "/ide/app.js", timeout=10) as response:
             js = response.read().decode("utf-8")
-        for token in ("loadLibrary", "renderLibrary", "openCreateModal", "openCloneModal", "openArchiveModal", "openRestoreModal", "openTagsModal", "toggleFavorite"):
+        for token in ("openCreateModal", "openCloneModal", "openArchiveModal", "openRestoreModal", "openTagsModal", "toggleFavorite"):
             self.assertIn(token, js)
-        with urllib.request.urlopen(self.base + "/static/style.css", timeout=10) as response:
+        with urllib.request.urlopen(self.base + "/ide/theme.css", timeout=10) as response:
             css = response.read().decode("utf-8")
-        self.assertIn(".library-grid", css)
-        self.assertIn("TECH THEME", css)
+        self.assertIn("--bg:", css)
+        self.assertIn("#0078d4", css)
         _, lib = self._json("/api/library")
         self.assertEqual([p["id"] for p in lib["projects"]], ["demo"])
         self.assertEqual(lib["archived"], [])

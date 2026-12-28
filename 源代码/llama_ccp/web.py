@@ -8,6 +8,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import queue
 import re
 import shutil
 import sys
@@ -16,6 +17,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,18 +64,24 @@ from . import comic as comic_mod
 from . import imagegen as imagegen_mod
 from . import watermark as watermark_mod
 from . import dubbing as dubbing_mod
+from . import dynamic_comic as dynamic_comic_mod
 from . import jianying_export as jianying_export_mod
+from . import layer_split as layer_split_mod
+from . import music_library as music_library_mod
+from . import soundtrack as soundtrack_mod
 from .staging import appearance_markdown, project_appearance_orders
 
 STATIC_DIR = Path(__file__).resolve().parent / "web"
 EDITABLE_FILES = ("world.json", "characters.json", "relations.json", "settings.json")
 READABLE_FILES = EDITABLE_FILES + ("characters.md", "novel.md")
-STATIC_FILES = {"index.html": "text/html", "app.js": "application/javascript", "style.css": "text/css"}
 IDE_STATIC_FILES = {
     "ide/index.html": "text/html",
     "ide/app.js": "application/javascript",
     "ide/comic-ui.js": "application/javascript",
     "ide/gallery-ui.js": "application/javascript",
+    "ide/dynamic-comic-ui.js": "application/javascript",
+    "ide/music-library-ui.js": "application/javascript",
+    "ide/terrain-visual.js": "application/javascript",
     "ide/style.css": "text/css",
     "ide/theme.css": "text/css",
     "ide/icon.svg": "image/svg+xml",
@@ -279,6 +287,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.deferred_actions: dict[str, list[dict[str, Any]]] = {}
         self.state_locks: dict[str, threading.RLock] = {}
         self.scheduler_lock = threading.Lock()
+        self._json_cache: dict[str, tuple[float, tuple[Any, ...], bytes]] = {}
+        self._json_cache_lock = threading.Lock()
         self.sandbox_root = self.root / ".generation-sandboxes"
         # On-demand local llama.cpp lifecycle (the desktop app no longer loads models at launch).
         self.managed_servers: list[ManagedServer] = []
@@ -306,6 +316,43 @@ class WorkbenchServer(ThreadingHTTPServer):
         self._known_model_dirs: list[str] = [str(item) for item in (self._meta.get("model_dirs") or []) if isinstance(item, str)]
         self.refresh_registry()
         super().__init__((host, port), WorkbenchHandler)
+
+    def project_cache_signature(self, pid: str) -> tuple[Any, ...]:
+        """Cheap file fingerprint so direct disk edits bypass warm GET cache."""
+        base = self.registry.get(pid)
+        if base is None:
+            return ()
+        paths = [base / name for name in ("state.json", "settings.json", "relations.json", "world.json", "characters.json", "shorthand.json", "novel.md", "memory_vectors.json")]
+        paths.extend(sorted((base / "characters").glob("*/character.json")))
+        paths.extend(sorted((base / "comic" / "episodes").glob("*.json")))
+        out = []
+        for path in paths:
+            try:
+                st = path.stat()
+                out.append((str(path.relative_to(base)), st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+        return tuple(out)
+
+    def cached_json_body(self, key: str, builder: Callable[[], Any], ttl: float = 0.35, signature: tuple[Any, ...] = ()) -> bytes:
+        """Coalesce repeated dashboard polls; POST/PUT invalidates immediately."""
+        now = time.monotonic()
+        with self._json_cache_lock:
+            hit = self._json_cache.get(key)
+            # With a file fingerprint a warm response stays valid until a
+            # tracked file changes, even when dashboard polls are seconds apart.
+            if hit and hit[1] == signature and (signature or now - hit[0] < ttl):
+                return hit[2]
+        body = json.dumps(builder(), ensure_ascii=False).encode("utf-8")
+        with self._json_cache_lock:
+            if len(self._json_cache) > 128:
+                self._json_cache.clear()
+            self._json_cache[key] = (now, signature, body)
+        return body
+
+    def invalidate_json_cache(self) -> None:
+        with self._json_cache_lock:
+            self._json_cache.clear()
 
     def refresh_registry(self) -> None:
         """Rescan active projects under projects/ (keeps existing engines when paths are unchanged)."""
@@ -1662,7 +1709,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise console_mod.ConsoleError(f"未知命令：{name}。输入 help 查看可用命令。")
         except console_mod.ConsoleError as exc:
             return {"ok": False, "kind": "error", "output": ["错误：" + str(exc)], "refresh": False}
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError, layer_split_mod.LayerSplitError, dynamic_comic_mod.DynamicComicError) as exc:
             return {"ok": False, "kind": "error", "output": ["错误：" + str(exc)], "refresh": False}
 
     # ---- external manuscript import (v0.5.0) -------------------------------
@@ -2092,30 +2139,58 @@ class WorkbenchServer(ThreadingHTTPServer):
             out.append({"number": n, "title": str(rec.get("chapter_title") or ""), "text": text})
         return out
 
-    def _comic_json(self, engine: NovelEngine, label: str, messages: list[dict[str, str]], normalize, **kwargs) -> dict[str, Any]:
+    def _comic_json(self, engine: NovelEngine, label: str, messages: list[dict[str, str]], normalize, *, max_tokens: int | None = None, **kwargs) -> dict[str, Any]:
         last = ""
         system = messages[0]["content"]
         base_user = messages[1]["content"]
         attempts = 4 if label.startswith("AI漫剧") else 2
+        requested_max = max_tokens
+        budgets_tried: list[int] = []
+        last_finish = ""
+        last_budget = 0
         for attempt in range(attempts):
-            user = base_user + (f"\n\n【重要修正】上一次输出有问题：{last}。请只重新输出一个合法完整的 JSON 对象。" if attempt else "")
+            if attempt:
+                if last_finish.lower() in {"length", "max_tokens", "limit"}:
+                    correction = (
+                        f"上一次输出在 max_tokens={last_budget} 处被截断，JSON 没有闭合。"
+                        f"本次输出预算已提高到 {requested_max or last_budget} tokens；请优先保证 JSON 完整闭合："
+                        "压短 image_prompt / negative_prompt 与冗余描述，不要省略字段，但绝不中途停笔。"
+                    )
+                else:
+                    correction = f"上一次输出有问题：{last}。请只重新输出一个合法完整的 JSON 对象，不要 Markdown 代码块或解释。"
+                user = base_user + "\n\n【重要修正】" + correction
+            else:
+                user = base_user
             try:
-                raw = engine._call("comic", system, user, label=label + (f" · 第{attempt + 1}稿" if attempt else ""))
+                raw = engine._call("comic", system, user, label=label + (f" · 第{attempt + 1}稿" if attempt else ""), max_tokens=requested_max)
             except LLMError as exc:
                 last = str(exc)
+                last_finish = ""
                 engine._timing_buffer = []
                 if attempt < attempts - 1:
                     time.sleep(min(4.0, 1.0 * (attempt + 1)))
                     continue
                 break
+            timing_entry = engine._timing_buffer[-1] if engine._timing_buffer else {}
+            last_finish = str(timing_entry.get("finish_reason") or "")
+            last_budget = int(timing_entry.get("max_tokens") or requested_max or 0)
+            if last_budget:
+                budgets_tried.append(last_budget)
             try:
                 parsed = normalize(comic_mod._extract_json(raw), **kwargs)
                 engine._timing_buffer = []
                 return parsed
             except (comic_mod.ComicError, KeyError, TypeError, ValueError) as exc:
                 last = str(exc)
+                if last_finish:
+                    last += f"（finish_reason={last_finish}，max_tokens={last_budget or '未记录'}）"
                 engine._timing_buffer = []
-        raise EngineError(f"AI漫剧编导模型连续 {attempts} 次没有返回可用结构，未保存本阶段：" + last)
+                if attempt < attempts - 1 and last_budget:
+                    # A truncated JSON needs more room; retrying with the same
+                    # 1.9k–3.4k budget always truncates at the same place.
+                    requested_max = min(8192, max(last_budget + 600, int(round(last_budget * 1.6))))
+        budget_note = f"；已尝试 max_tokens={budgets_tried}" if budgets_tried else ""
+        raise EngineError(f"AI漫剧编导模型连续 {attempts} 次没有返回可用结构，未保存本阶段：{last}{budget_note}")
 
     def _comic_options(self, payload: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
         prev = dict((existing or {}).get("options") or {})
@@ -2128,7 +2203,96 @@ class WorkbenchServer(ThreadingHTTPServer):
             opts["target_duration"] = max(15, min(300, int(payload.get("target_duration") or prev.get("target_duration") or 60)))
         except (TypeError, ValueError):
             raise ConfigError("目标时长应为15–300秒的整数")
+        raw_parallel = payload.get("parallel_batches")
+        if raw_parallel in (None, ""):
+            raw_parallel = prev.get("parallel_batches") or 1
+        try:
+            parallel = int(raw_parallel)
+        except (TypeError, ValueError):
+            raise ConfigError("分镜并发批次应为 1–4 的整数")
+        if not 1 <= parallel <= 4:
+            raise ConfigError("分镜并发批次应为 1–4 的整数")
+        opts["parallel_batches"] = parallel
         return opts
+
+    def _comic_parallel_default(self, pid: str) -> int:
+        """Suggest safe batch concurrency: local llama-server slots or remote API headroom."""
+        try:
+            engine = self.engine(pid)
+            client = engine._select_client("comic")
+            cfg = getattr(client, "cfg", None) or engine.settings.get("llm") or {}
+            host = (urlparse(str(cfg.get("base_url") or "")).hostname or "").lower()
+            if host in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+                server_cfg = cfg.get("server") or engine.settings.get("llm", {}).get("server") or {}
+                slots = int(server_cfg.get("parallel") or 1)
+                return max(1, min(4, slots))
+            return 3
+        except Exception:
+            return 1
+
+    def _comic_script_budget(self, engine: NovelEngine) -> tuple[int, int]:
+        """Return (source-char budget, output-token budget), respecting small local contexts."""
+        budget, tokens = 18000, 3200
+        try:
+            client = engine._select_client("comic")
+            cfg = getattr(client, "cfg", None) or engine.settings.get("llm") or {}
+            host = (urlparse(str(cfg.get("base_url") or "")).hostname or "").lower()
+            if host in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+                server_cfg = cfg.get("server") or engine.settings.get("llm", {}).get("server") or {}
+                ctx = int(server_cfg.get("ctx_size") or 8192)
+                if ctx <= 65536:
+                    tokens = max(1000, min(2600, ctx - 5200))
+                    budget = max(1500, min(18000, int((ctx - 1800 - tokens) / 1.35)))
+        except Exception:
+            pass
+        return budget, tokens
+
+    @staticmethod
+    def _comic_invalidate_after_board_change(ep: dict[str, Any], before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+        """Drop only derived artifacts whose inputs changed; files remain on disk for recovery."""
+        result: dict[str, Any] = {"images_cleared": [], "timing_cleared": False, "prompt_translation_cleared": False, "all_cleared": False}
+        old_shots = {str(shot.get("id")): shot for shot in (before.get("shots") or []) if isinstance(shot, dict)}
+        new_shots = {str(shot.get("id")): shot for shot in (after.get("shots") or []) if isinstance(shot, dict)}
+        structural = (
+            not old_shots
+            or [str(s.get("id")) for s in before.get("shots") or []] != [str(s.get("id")) for s in after.get("shots") or []]
+            or str(before.get("aspect_ratio") or "") != str(after.get("aspect_ratio") or "")
+            or str(before.get("art_style") or "") != str(after.get("art_style") or "")
+        )
+        if structural:
+            result["images_cleared"] = sorted((ep.get("generated_images") or {}).keys())
+            result["all_cleared"] = True
+            for key in ("generated_images", "images_updated_at", "gallery", "layers", "prompt_translation", "dubbing", "jianying", "soundtrack"):
+                ep.pop(key, None)
+            return result
+
+        prompt_changed = False
+        timing_changed = False
+        for shot_id, new_shot in new_shots.items():
+            old_shot = old_shots.get(shot_id) or {}
+            prompt_keys = ("image_prompt", "negative_prompt")
+            timing_keys = ("dialogue", "speaker", "narration", "duration")
+            if any(old_shot.get(key) != new_shot.get(key) for key in prompt_keys):
+                prompt_changed = True
+                result["images_cleared"].append(shot_id)
+                if isinstance(ep.get("generated_images"), dict):
+                    ep["generated_images"].pop(shot_id, None)
+                if isinstance((ep.get("gallery") or {}).get("selections"), dict):
+                    ep["gallery"]["selections"].pop(shot_id, None)
+                if isinstance((ep.get("layers") or {}).get("shots"), dict):
+                    ep["layers"]["shots"].pop(shot_id, None)
+            if any(old_shot.get(key) != new_shot.get(key) for key in timing_keys):
+                timing_changed = True
+        if prompt_changed:
+            ep.pop("prompt_translation", None)
+            result["prompt_translation_cleared"] = True
+        if timing_changed:
+            for key in ("dubbing", "jianying", "soundtrack"):
+                ep.pop(key, None)
+            result["timing_cleared"] = True
+        # Any storyboard edit makes the old NLE draft a snapshot of stale input.
+        ep.pop("jianying", None)
+        return result
 
     def _comic_script_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
         engine = self.engine(pid); project_dir = self.registry[pid]
@@ -2136,7 +2300,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         existing = comic_mod.load_episode(project_dir, str(eid)) if eid else None
         options = self._comic_options(payload, existing)
         chapters = self._comic_chapters(engine, payload.get("chapters") if payload.get("chapters") is not None else (existing or {}).get("source", {}).get("chapters"))
-        budget = 18000; combined = []
+        budget, script_tokens = self._comic_script_budget(engine)
+        combined = []
         for c in chapters:
             remain = budget - sum(len(x["text"]) for x in combined)
             if remain <= 0: break
@@ -2144,14 +2309,27 @@ class WorkbenchServer(ThreadingHTTPServer):
         opts_for_prompt = {**options, "title": str(payload.get("title") or (existing or {}).get("title") or "").strip()[:120]}
         messages = comic_mod.script_llm_messages(engine.project, engine.characters, combined, opts_for_prompt)
         script = self._comic_json(engine, "AI漫剧 · 生成中间剧本", messages, comic_mod.normalize_script,
-                                  default_title=opts_for_prompt["title"] or f"{engine.project.title} · AI漫剧", options=options)
+                                  default_title=opts_for_prompt["title"] or f"{engine.project.title} · AI漫剧", options=options,
+                                  max_tokens=script_tokens)
         if existing is None:
             existing = comic_mod.new_episode(project_dir, title=opts_for_prompt["title"] or script["title"], chapters=[c["number"] for c in chapters], options=options)
         existing["options"] = options; existing["source"] = {"project_id": pid, "chapters": [c["number"] for c in chapters]}
         existing["title"] = opts_for_prompt["title"] or script["title"]
-        existing["script"] = script; existing["storyboard"] = None; existing["exports"] = {}; existing["status"] = "script"; existing["review"] = {}
+        # Keep the previous export metadata until write_exports runs: it needs the
+        # old file names to remove storyboard-era files from exports/ and handoff/.
+        existing["script"] = script; existing["storyboard"] = None; existing["status"] = "script"; existing["review"] = {}
+        for key in (
+            "generated_images", "images_updated_at", "gallery", "dubbing", "jianying", "soundtrack",
+            "layers", "prompt_translation", "storyboard_progress", "storyboard_stale",
+        ):
+            existing.pop(key, None)
         comic_mod.save_episode(project_dir, existing)
         meta = comic_mod.write_exports(project_dir, existing)
+        try:
+            dst = comic_mod.handoff_target(project_dir, payload.get("handoff_dir"))
+            comic_mod.copy_export_to_handoff(project_dir, existing, dst)
+        except OSError as exc:
+            raise comic_mod.ComicError(f"写入交接目录失败：{exc}") from exc
         return {"ok": True, "episode": existing, "episodes": comic_mod.list_episodes(project_dir), "export": meta}
 
     def _comic_storyboard_locked(self, pid: str, payload: dict[str, Any], *, auto_handoff: bool = True) -> dict[str, Any]:
@@ -2162,52 +2340,201 @@ class WorkbenchServer(ThreadingHTTPServer):
         batches = comic_mod.storyboard_scene_batches(ep)
         if not batches:
             raise ConfigError("剧本里没有可拆解的场景")
-        shots: list[dict[str, Any]] = []
-        board: dict[str, Any] = {}
-        for index, batch in enumerate(batches, 1):
-            ids = "、".join(str(s.get("id") or "") for s in batch)
-            messages = comic_mod.shots_llm_messages(engine.project, ep, scene_batch=batch, shot_start=len(shots) + 1)
+        total_batches = len(batches)
+        fingerprint = comic_mod.script_fingerprint(ep)
+        try:
+            parallel = int(payload.get("parallel_batches") or (ep.get("options") or {}).get("parallel_batches") or 1)
+        except (TypeError, ValueError):
+            parallel = 1
+        parallel = max(1, min(4, parallel))
+        if payload.get("fresh"):
+            ep.pop("storyboard_progress", None)
+        progress = ep.get("storyboard_progress") if isinstance(ep.get("storyboard_progress"), dict) else {}
+        parts: dict[int, dict[str, Any]] = {}
+        if progress.get("script_fingerprint") == fingerprint and isinstance(progress.get("parts"), dict):
+            for raw_index, value in progress["parts"].items():
+                try:
+                    part_index = int(raw_index)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= part_index < total_batches and isinstance(value, dict) and isinstance(value.get("shots"), list) and value["shots"]:
+                    parts[part_index] = value
+
+        def ordered_shots(*, before: int | None = None) -> list[dict[str, Any]]:
+            ordered: list[dict[str, Any]] = []
+            for part_index in sorted(parts):
+                if before is not None and part_index >= before:
+                    break
+                ordered.extend(copy.deepcopy(shot) for shot in parts[part_index].get("shots") or [] if isinstance(shot, dict))
+            return ordered
+
+        def progress_snapshot() -> dict[str, Any]:
+            preview = ordered_shots()
+            for preview_index, preview_shot in enumerate(preview, 1):
+                preview_shot["id"] = f"SH{preview_index:03d}"
+            first_index = min(parts) if parts else None
+            first = parts.get(first_index) if first_index is not None else {}
+            board_preview = {
+                key: first.get(key) for key in ("title", "art_style", "aspect_ratio", "negative_prompt")
+            } if first else {}
+            return {
+                "script_fingerprint": fingerprint,
+                "parts": copy.deepcopy(parts),
+                "shots": preview,
+                "board": board_preview,
+                "batches_done": len(parts),
+                "batches_total": total_batches,
+                "percent": round(100 * len(parts) / total_batches) if total_batches else 0,
+                "completed_scene_ids": [
+                    str(scene.get("id") or "") for part_index in sorted(parts) for scene in batches[part_index]
+                ],
+                "updated_at": comic_mod._now(),
+            }
+
+        def save_progress() -> None:
+            ep["storyboard_progress"] = progress_snapshot()
+            comic_mod.save_episode(project_dir, ep)
+
+        def batch_token_budget(batch: list[dict[str, Any]]) -> int:
             try:
+                target_seconds = int((ep.get("options") or {}).get("target_duration") or 60)
+            except (TypeError, ValueError):
+                target_seconds = 60
+            all_beats = sum(len(scene.get("beats") or []) for scene in (ep["script"].get("scenes") or []))
+            batch_beats = sum(len(scene.get("beats") or []) for scene in batch)
+            desired_total = max(6, min(40, int(round(target_seconds / 3.2))))
+            share = batch_beats / all_beats if all_beats else 1.0
+            shot_hint = max(2, min(12, int(round(desired_total * share))))
+            # One shot typically needs 300–500 completion tokens (long English
+            # image_prompt + Chinese action/dialogue + negative prompt).  The
+            # old 500+280/shot budget cut 5–6 shot batches mid-JSON; start with
+            # headroom and let _comic_json escalate again if the model is verbose.
+            return min(4096, max(2500, 900 + shot_hint * 400))
+
+        # Seed progress so a failed first call still exposes batches_total / fingerprint to polling clients.
+        if not progress or not parts:
+            save_progress()
+
+        def run_batch(batch_engine: NovelEngine, batch_index: int) -> tuple[int, dict[str, Any]]:
+            batch = batches[batch_index]
+            ids = "、".join(str(s.get("id") or "") for s in batch)
+            previous = ordered_shots(before=batch_index)[-2:]
+            try:
+                messages = comic_mod.shots_llm_messages(batch_engine.project, ep, scene_batch=batch, shot_start=1, previous_shots=previous)
                 part = self._comic_json(
-                    engine, f"AI漫剧 · 分镜提示词 {index}/{len(batches)}（{ids}）", messages,
+                    batch_engine, f"AI漫剧 · 分镜提示词 {batch_index + 1}/{total_batches}（{ids}）", messages,
                     comic_mod.normalize_shots, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {},
+                    require_english=True, max_tokens=batch_token_budget(batch),
                 )
             except EngineError as exc:
-                raise EngineError(f"分镜第 {index}/{len(batches)} 批（场景 {ids}）失败：{exc}") from exc
-            allowed = {str(s.get("id") or "") for s in batch}
-            for shot in part.get("shots") or []:
+                raise EngineError(f"分镜第 {batch_index + 1}/{total_batches} 批（场景 {ids}）失败：{exc}") from exc
+            return batch_index, part
+
+        pending = [index for index in range(total_batches) if index not in parts]
+        worker_engines: list[NovelEngine] = []
+        if parallel > 1 and len(pending) > 1:
+            try:
+                worker_engines = [self._build_engine(pid) for _ in range(min(parallel, len(pending)))]
+            except Exception as exc:
+                worker_engines = []
+                self._runtime_emit(f"AI漫剧分镜：并发引擎初始化失败，回退为顺序生成（{type(exc).__name__}）")
+        if parallel > 1 and len(pending) > 1 and worker_engines:
+            self._runtime_emit(f"AI漫剧分镜：并发 {len(worker_engines)} 批启动（共 {total_batches} 批，已完成 {len(parts)} 批）")
+            errors: list[tuple[int, Exception]] = []
+            engine_pool: queue.Queue[NovelEngine] = queue.Queue()
+            for worker_engine in worker_engines:
+                engine_pool.put(worker_engine)
+
+            def run_batch_with_pool(batch_index: int) -> tuple[int, dict[str, Any]]:
+                pooled_engine = engine_pool.get()
+                try:
+                    return run_batch(pooled_engine, batch_index)
+                finally:
+                    engine_pool.put(pooled_engine)
+
+            with ThreadPoolExecutor(max_workers=len(worker_engines)) as pool:
+                futures = {
+                    pool.submit(run_batch_with_pool, batch_index): batch_index for batch_index in pending
+                }
+                for future in as_completed(futures):
+                    batch_index = futures[future]
+                    try:
+                        _finished_index, part = future.result()
+                        parts[batch_index] = part
+                        save_progress()
+                        self._runtime_emit(
+                            f"AI漫剧分镜：第 {batch_index + 1}/{total_batches} 批已完成（{len(parts)}/{total_batches}，累计 {len(ordered_shots())} 镜）"
+                        )
+                    except Exception as exc:  # collect all failures, keep successful parts for resume
+                        errors.append((batch_index, exc))
+            if errors:
+                errors.sort(key=lambda item: item[0])
+                failed_index, failure = errors[0]
+                raise EngineError(
+                    f"分镜有 {len(errors)} 批失败，已完成 {len(parts)}/{total_batches} 批并保留断点；再次点生成会自动续跑。首个错误：{failure}"
+                ) from failure
+        else:
+            for batch_index in pending:
+                _finished_index, part = run_batch(engine, batch_index)
+                parts[batch_index] = part
+                save_progress()
+                self._runtime_emit(
+                    f"AI漫剧分镜：第 {batch_index + 1}/{total_batches} 批已完成（累计 {len(ordered_shots())} 镜）"
+                )
+
+        if len(parts) != total_batches:
+            raise EngineError(f"分镜仍缺 {total_batches - len(parts)} 批，断点已保留，可再次点击继续生成")
+        shots: list[dict[str, Any]] = []
+        board: dict[str, Any] = {}
+        for batch_index, batch in enumerate(batches):
+            part = parts[batch_index]
+            allowed = {str(scene.get("id") or "") for scene in batch}
+            if not board:
+                board = {
+                    "title": part.get("title"), "art_style": part.get("art_style"),
+                    "aspect_ratio": part.get("aspect_ratio"), "negative_prompt": part.get("negative_prompt"),
+                }
+            for source_shot in part.get("shots") or []:
+                if not isinstance(source_shot, dict):
+                    continue
+                shot = copy.deepcopy(source_shot)
                 shot["id"] = f"SH{len(shots) + 1:03d}"
                 if str(shot.get("scene_id") or "") not in allowed:
                     shot["scene_id"] = str(batch[0].get("id") or "")
                 shots.append(shot)
-            if not board:
-                board = {"title": part.get("title"), "art_style": part.get("art_style"), "aspect_ratio": part.get("aspect_ratio"), "negative_prompt": part.get("negative_prompt")}
-            ep["storyboard_progress"] = {"shots": copy.deepcopy(shots), "batches_done": index, "batches_total": len(batches), "percent": round(100 * index / len(batches))}
-            comic_mod.save_episode(project_dir, ep)
-            self._runtime_emit(f"AI漫剧分镜：第 {index}/{len(batches)} 批已完成（累计 {len(shots)} 镜）")
+        if not shots:
+            raise EngineError("分镜没有可用镜头，断点已保留")
         comic_mod.fit_durations_to_target(shots, int((ep.get("options") or {}).get("target_duration") or 0))
-        board = {**board, "shots": shots, "total_duration": round(sum(float(s.get("duration") or 0) for s in shots), 1), "generated_at": comic_mod._now(), "batches": len(batches)}
+        board = {**board, "shots": shots, "total_duration": round(sum(float(s.get("duration") or 0) for s in shots), 1), "generated_at": comic_mod._now(), "batches": total_batches}
         ep.pop("storyboard_progress", None)
+        ep.pop("storyboard_stale", None)
+        for key in (
+            "generated_images", "images_updated_at", "gallery", "dubbing", "jianying", "soundtrack",
+            "layers", "prompt_translation",
+        ):
+            ep.pop(key, None)
         ep["storyboard"] = board; ep["status"] = "storyboard"
         comic_mod.save_episode(project_dir, ep)
         meta = comic_mod.write_exports(project_dir, ep)
         if auto_handoff:
-            target = str(payload.get("handoff_dir") or "").strip()
-            dst = Path(target).expanduser() if target else project_dir / comic_mod.COMIC_DIR / "inbox"
-            if not dst.is_absolute():
-                dst = project_dir / dst
             try:
+                dst = comic_mod.handoff_target(project_dir, payload.get("handoff_dir"))
                 comic_mod.copy_export_to_handoff(project_dir, ep, dst)
             except OSError as exc:
                 raise comic_mod.ComicError(f"写入交接目录失败：{exc}") from exc
         return {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir), "export": meta}
 
-    def comic_state(self, pid: str) -> dict[str, Any]:
+    def comic_state(self, pid: str, *, include_files: bool = False, episode_id: str | None = None) -> dict[str, Any]:
         if pid not in self.registry: raise ConfigError("项目不存在")
         project_dir = self.registry[pid]
-        ep = comic_mod.load_episode(project_dir)
+        ep = comic_mod.load_episode(project_dir, str(episode_id) if episode_id else None)
         default_handoff = (project_dir / comic_mod.COMIC_DIR / "inbox").resolve()
-        result: dict[str, Any] = {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir), "handoff_dir": str(default_handoff), "handoff_fallback": False, "export_dir": "", "dubbing_voices": dubbing_mod.catalog()}
+        result: dict[str, Any] = {
+            "ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir),
+            "handoff_dir": str(default_handoff), "handoff_fallback": False, "export_dir": "",
+            "dubbing_voices": dubbing_mod.catalog(), "recommended_parallel": self._comic_parallel_default(pid),
+            "quality": None, "stats": {}, "timeline": [],
+        }
         if ep:
             export_dir, handoff_dir, handoff_fallback = comic_mod.resolve_export_paths(project_dir, ep)
             result["handoff_dir"] = str(handoff_dir)
@@ -2216,11 +2543,29 @@ class WorkbenchServer(ThreadingHTTPServer):
             result["script_markdown"] = comic_mod.script_markdown(ep) if ep.get("script") else ""
             result["storyboard_markdown"] = comic_mod.storyboard_markdown(ep) if ep.get("storyboard") else ""
             result["prompts"] = comic_mod.prompt_lines(ep) if ep.get("storyboard") else []
-            result["export_files"] = comic_mod.export_files(ep)
+            result["quality"] = comic_mod.audit_episode(ep)
+            result["stats"] = comic_mod.episode_stats(ep)
+            result["timeline"] = comic_mod.timeline_overview(ep)
+            if include_files:
+                result["export_files"] = comic_mod.export_files(ep)
             try:
-                result["dubbing_preview"] = dubbing_mod.assign_voices(self.engine(pid).characters)
+                characters = self.engine(pid).characters
+                result["dubbing_preview"] = dubbing_mod.assign_voices(characters)
+                try:
+                    result["dubbing_preview_ja"] = dubbing_mod.assign_voices(characters, language="ja")
+                except Exception:
+                    result["dubbing_preview_ja"] = {}
             except Exception:
                 result["dubbing_preview"] = {}
+                result["dubbing_preview_ja"] = {}
+            try:
+                result["layers_ready"] = layer_split_mod.layers_ready(project_dir, ep)
+            except Exception:
+                result["layers_ready"] = False
+            try:
+                result["dynamic_comic"] = dynamic_comic_mod.build_plan(ep, project_dir)
+            except Exception:
+                result["dynamic_comic"] = dynamic_comic_mod.build_plan({"storyboard": ep.get("storyboard") or {}, "dubbing": ep.get("dubbing") or {}})
         return result
 
     def _comic_run_locked(self, pid: str, action, payload: dict[str, Any], **kwargs):
@@ -2243,7 +2588,9 @@ class WorkbenchServer(ThreadingHTTPServer):
         try:
             script_res = self._comic_script_locked(pid, payload)
             eid = script_res["episode"]["id"]
-            return self._comic_storyboard_locked(pid, {"episode_id": eid, "handoff_dir": payload.get("handoff_dir")})
+            return self._comic_storyboard_locked(
+                pid, {"episode_id": eid, "handoff_dir": payload.get("handoff_dir")},
+            )
         finally: lock.release()
 
     def comic_export(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2253,29 +2600,205 @@ class WorkbenchServer(ThreadingHTTPServer):
         ep = comic_mod.load_episode(project_dir, str(eid)) if eid else comic_mod.load_episode(project_dir)
         if not ep: raise ConfigError("还没有AI漫剧剧集")
         meta = comic_mod.write_exports(project_dir, ep)
-        target = str(payload.get("handoff_dir") or "").strip()
         handoff = None
-        if target or ep.get("storyboard"):
+        if comic_mod.clean_handoff_dir(payload.get("handoff_dir")) or ep.get("storyboard"):
             try:
-                dst = Path(target).expanduser() if target else project_dir / comic_mod.COMIC_DIR / "inbox"
-                if not dst.is_absolute(): dst = project_dir / dst
+                dst = comic_mod.handoff_target(project_dir, payload.get("handoff_dir"))
                 handoff = comic_mod.copy_export_to_handoff(project_dir, ep, dst)
             except OSError as exc:
                 raise comic_mod.ComicError(f"写入导入目录失败：{exc}") from exc
         return {"ok": True, "episode": ep, "export": meta, "handoff": handoff}
 
     def comic_save(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_save_locked, payload)
+
+    def _comic_save_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
         if pid not in self.registry: raise ConfigError("项目不存在")
         ep = comic_mod.load_episode(self.registry[pid], str(payload.get("episode_id") or ""))
         if not ep: raise ConfigError("还没有AI漫剧剧集")
         script = payload.get("script"); board = payload.get("storyboard")
-        if script is not None: ep["script"] = comic_mod.normalize_script(script, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+        before_board = copy.deepcopy(ep.get("storyboard")) or {}
+        before_script = copy.deepcopy(ep.get("script"))
+        invalidated: dict[str, Any] | None = None
+        if script is not None:
+            normalized_script = comic_mod.normalize_script(script, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+            if ep.get("storyboard") and before_script is not None and normalized_script != before_script:
+                ep["storyboard_stale"] = True
+            ep["script"] = normalized_script
         if board is not None:
             if not ep.get("script"): raise ConfigError("请先生成剧本，再保存分镜")
-            ep["storyboard"] = comic_mod.normalize_shots(board, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+            normalized_board = comic_mod.normalize_shots(board, default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {})
+            invalidated = self._comic_invalidate_after_board_change(ep, before_board, normalized_board)
+            ep["storyboard"] = normalized_board
+            ep.pop("storyboard_stale", None)
+            ep.pop("storyboard_progress", None)
         ep["status"] = "storyboard" if ep.get("storyboard") else "script" if ep.get("script") else "draft"
         comic_mod.save_episode(self.registry[pid], ep)
-        return {"ok": True, "episode": ep, "episodes": comic_mod.list_episodes(self.registry[pid])}
+        return {
+            "ok": True, "episode": ep, "episodes": comic_mod.list_episodes(self.registry[pid]),
+            "quality": comic_mod.audit_episode(ep), "invalidated": invalidated,
+        }
+
+    def _comic_regenerate_shot_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep or not ep.get("storyboard"):
+            raise ConfigError("还没有分镜，不能重写单镜")
+        shot_id = str(payload.get("shot_id") or "")
+        shots = ep["storyboard"].get("shots") or []
+        index = next((i for i, shot in enumerate(shots) if str(shot.get("id") or "") == shot_id), -1)
+        if index < 0:
+            raise ConfigError("镜头不存在：" + shot_id)
+        engine = self.engine(pid)
+        instructions = str(payload.get("instructions") or "").strip()[:1000]
+        messages = comic_mod.regenerate_shot_messages(engine.project, ep, shot_id, instructions=instructions)
+        part = self._comic_json(
+            engine, f"AI漫剧 · 重写单镜 {shot_id}", messages, comic_mod.normalize_shots,
+            default_title=ep.get("title") or "AI漫剧", options=ep.get("options") or {},
+            require_english=True, max_tokens=1800,
+        )
+        replacement = copy.deepcopy(part["shots"][0])
+        old_shot = shots[index]
+        allowed_scenes = {str(scene.get("id") or "") for scene in (ep.get("script") or {}).get("scenes") or []}
+        replacement["id"] = old_shot.get("id") or shot_id
+        replacement["scene_id"] = old_shot.get("scene_id") or replacement.get("scene_id") or ""
+        if allowed_scenes and str(replacement["scene_id"]) not in allowed_scenes:
+            replacement["scene_id"] = next(iter(sorted(allowed_scenes)))
+        try:
+            requested_duration = float(payload["duration"]) if payload.get("duration") is not None else float(old_shot.get("duration") or replacement.get("duration") or 3)
+        except (TypeError, ValueError):
+            requested_duration = float(old_shot.get("duration") or replacement.get("duration") or 3)
+        replacement["duration"] = max(1.0, min(15.0, round(requested_duration, 1)))
+        before_board = copy.deepcopy(ep["storyboard"])
+        shots[index] = replacement
+        ep["storyboard"]["shots"] = shots
+        ep["storyboard"]["total_duration"] = round(sum(float(shot.get("duration") or 0) for shot in shots), 1)
+        ep["storyboard"]["generated_at"] = comic_mod._now()
+        invalidated = self._comic_invalidate_after_board_change(ep, before_board, ep["storyboard"])
+        # An explicit AI rewrite always supersedes the old picture/sound choice for this shot,
+        # even when the retry happens to produce textually identical output.
+        if isinstance(ep.get("generated_images"), dict):
+            ep["generated_images"].pop(shot_id, None)
+        if isinstance((ep.get("gallery") or {}).get("selections"), dict):
+            ep["gallery"]["selections"].pop(shot_id, None)
+        if isinstance((ep.get("layers") or {}).get("shots"), dict):
+            ep["layers"]["shots"].pop(shot_id, None)
+        for key in ("prompt_translation", "dubbing", "jianying", "soundtrack"):
+            ep.pop(key, None)
+        if shot_id not in invalidated["images_cleared"]:
+            invalidated["images_cleared"].append(shot_id)
+        invalidated["timing_cleared"] = True
+        invalidated["prompt_translation_cleared"] = True
+        ep.pop("storyboard_stale", None)
+        ep.pop("storyboard_progress", None)
+        ep["status"] = "storyboard"
+        comic_mod.save_episode(project_dir, ep)
+        return {
+            "ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir),
+            "quality": comic_mod.audit_episode(ep), "invalidated": invalidated,
+        }
+
+    def comic_regenerate_shot(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_regenerate_shot_locked, payload)
+
+    def comic_repair(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_repair_locked, payload)
+
+    def _comic_repair_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep:
+            raise ConfigError("还没有AI漫剧剧集")
+        before_board = copy.deepcopy(ep.get("storyboard")) or {}
+        result = comic_mod.repair_episode(ep)
+        changes = list(result.get("changes") or [])
+        invalidated = None
+        if changes and ep.get("storyboard"):
+            invalidated = self._comic_invalidate_after_board_change(ep, before_board, ep.get("storyboard") or {})
+            ep["status"] = "storyboard"
+            ep.pop("storyboard_stale", None)
+            comic_mod.save_episode(project_dir, ep)
+            if ep.get("exports"):
+                comic_mod.write_exports(project_dir, ep)
+        return {
+            "ok": True, "episode": ep, "episodes": comic_mod.list_episodes(project_dir),
+            "changes": changes, "quality": comic_mod.audit_episode(ep), "invalidated": invalidated,
+        }
+
+    def comic_episode_duplicate(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_episode_duplicate_locked, payload)
+
+    def _comic_episode_duplicate_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        project_dir = self.registry[pid]
+        episode = comic_mod.duplicate_episode(
+            project_dir, str(payload.get("episode_id") or "") or None, title=str(payload.get("title") or "").strip() or None,
+        )
+        return {"ok": True, "episode": episode, "episodes": comic_mod.list_episodes(project_dir)}
+
+    def comic_episode_rename(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_episode_rename_locked, payload)
+
+    def _comic_episode_rename_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        episode = comic_mod.rename_episode(
+            self.registry[pid], str(payload.get("episode_id") or "") or None, str(payload.get("title") or ""),
+        )
+        return {"ok": True, "episode": episode, "episodes": comic_mod.list_episodes(self.registry[pid])}
+
+    def comic_episode_delete(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_episode_delete_locked, payload)
+
+    def _comic_episode_delete_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        result = comic_mod.trash_episode(self.registry[pid], str(payload.get("episode_id") or "") or None)
+        return {"ok": True, **result, "episodes": comic_mod.list_episodes(self.registry[pid])}
+
+    def comic_bundle_bytes(self, pid: str, episode_id: str | None = None) -> bytes:
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        ep = comic_mod.load_episode(self.registry[pid], str(episode_id) if episode_id else None)
+        if not ep or not ep.get("script"):
+            raise ConfigError("还没有可导出的短剧剧集")
+        return comic_mod.export_zip_bytes(ep)
+
+    def _comic_dubbing_items(self, episode: dict[str, Any], include_narration: bool) -> list[dict[str, str]]:
+        items: list[dict[str, str]] = []
+        for shot in (episode.get("storyboard") or {}).get("shots") or []:
+            sid = str(shot.get("id") or "")
+            if str(shot.get("dialogue") or "").strip():
+                items.append({"id": f"{sid}-dialogue", "kind": "dialogue", "speaker": str(shot.get("speaker") or "").strip(), "text": str(shot["dialogue"]).strip()})
+            if include_narration and str(shot.get("narration") or "").strip():
+                items.append({"id": f"{sid}-narration", "kind": "narration", "speaker": "旁白", "text": str(shot["narration"]).strip()})
+        return items
+
+    def _comic_translate_dubbing_lines(self, engine: NovelEngine, project_dir: Path, episode: dict[str, Any], items: list[dict[str, str]]) -> dict[str, str]:
+        """Translate only cache-miss lines to Japanese in one batched LLM call."""
+        root = episode.setdefault("translations", {})
+        if not isinstance(root, dict):
+            root = {}; episode["translations"] = root
+        cache = root.setdefault("ja", {})
+        if not isinstance(cache, dict):
+            cache = {}; root["ja"] = cache
+        translations: dict[str, str] = {}
+        missing: list[dict[str, str]] = []
+        for item in items:
+            hit = cache.get(item["id"])
+            if isinstance(hit, dict) and hit.get("source") == item["text"] and str(hit.get("translation") or "").strip():
+                translations[item["id"]] = str(hit["translation"]).strip()
+            else:
+                missing.append(item)
+        if missing:
+            messages = dubbing_mod.translation_messages(missing)
+            out = self._comic_json(
+                engine, "AI漫剧 · 日语台词翻译", messages, dubbing_mod.normalize_translations,
+                ids=[item["id"] for item in missing],
+                max_tokens=max(1200, min(4000, 500 + len(missing) * 160)),
+            )
+            for item in missing:
+                value = str(out[item["id"]]).strip()
+                translations[item["id"]] = value
+                cache[item["id"]] = {"source": item["text"], "translation": value}
+            # Persist the translation cache even if a later TTS network attempt fails.
+            comic_mod.save_episode(project_dir, episode)
+        return translations
 
     def _comic_dubbing_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
         project_dir = self.registry[pid]
@@ -2284,7 +2807,17 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise ConfigError("还没有分镜，先完成分镜再配音")
         engine = self.engine(pid)
         overrides = payload.get("voices") if isinstance(payload.get("voices"), dict) else {}
-        result = dubbing_mod.synthesize_episode(project_dir, ep, engine.characters, include_narration=bool(payload.get("include_narration", True)), force=bool(payload.get("force", False)), overrides=overrides)
+        include_narration = bool(payload.get("include_narration", True))
+        language = dubbing_mod.normalize_language(payload.get("language") or "zh")
+        translations: dict[str, str] = {}
+        if language == "ja":
+            items = self._comic_dubbing_items(ep, include_narration)
+            translations = self._comic_translate_dubbing_lines(engine, project_dir, ep, items)
+        result = dubbing_mod.synthesize_episode(
+            project_dir, ep, engine.characters, include_narration=include_narration,
+            force=bool(payload.get("force", False)), overrides=overrides,
+            language=language, translations=translations,
+        )
         return {"ok": True, "episode": ep, "dubbing": result, "episodes": comic_mod.list_episodes(project_dir)}
 
     def comic_dubbing(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2307,11 +2840,33 @@ class WorkbenchServer(ThreadingHTTPServer):
         comic_mod.save_episode(project_dir, ep)
         return {"ok": True, "episode": ep}
 
-    def comic_export_jianying(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _comic_split_layers_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep:
+            raise ConfigError("还没有剧集")
+        if not ep.get("storyboard"):
+            raise ConfigError("还没有分镜，不能自动拆层")
+        try:
+            result = layer_split_mod.split_episode(project_dir, ep, force=bool(payload.get("force", False)))
+        except layer_split_mod.LayerSplitError:
+            raise
+        except Exception as exc:
+            raise layer_split_mod.LayerSplitError(f"自动拆层失败：{type(exc).__name__}: {exc}") from exc
+        return {"ok": True, "result": result, "episode": ep, "episodes": comic_mod.list_episodes(project_dir)}
+
+    def comic_split_layers(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_split_layers_locked, payload)
+
+    def _comic_export_jianying_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
         if pid not in self.registry: raise ConfigError("项目不存在")
         project_dir = self.registry[pid]
         ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
         if not ep: raise ConfigError("还没有剧集")
+        # One click: make the real split (cached per shot) then export the five-track draft.
+        layer_split_mod.split_episode(project_dir, ep, force=bool(payload.get("force_layers", False)))
         root = payload.get("draft_root") or None
         result = jianying_export_mod.export_jianying(project_dir, ep, Path(root).expanduser() if root else None,
                                                     name=payload.get("name") or None, overwrite=True,
@@ -2319,8 +2874,96 @@ class WorkbenchServer(ThreadingHTTPServer):
         comic_mod.save_episode(project_dir, ep)
         return {"ok": True, "result": result, "episode": ep}
 
+    def comic_export_jianying(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_export_jianying_locked, payload)
+
+    def _comic_render_dynamic_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep: raise ConfigError("还没有剧集")
+        if not (ep.get("storyboard") or {}).get("shots"): raise ConfigError("还没有分镜，不能生成动态漫画")
+        try:
+            result = dynamic_comic_mod.render_dynamic(
+                project_dir, ep, force=bool(payload.get("force", False)),
+                width=int(payload.get("width") or 540), height=int(payload.get("height") or 960), fps=int(payload.get("fps") or 30),
+            )
+        except dynamic_comic_mod.DynamicComicError:
+            raise
+        except Exception as exc:
+            raise dynamic_comic_mod.DynamicComicError(f"动态漫画生成失败：{type(exc).__name__}: {exc}") from exc
+        return {"ok": True, "result": result, "episode": ep}
+
+    def comic_render_dynamic(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._comic_render_dynamic_locked, payload)
+
+    def music_library_payload(self, pid: str) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        return {"ok": True, "tracks": music_library_mod.list_tracks(project_dir),
+                "library_dir": str(music_library_mod.library_dir(project_dir)),
+                "allowed_extensions": list(music_library_mod.ALLOWED_EXTENSIONS),
+                "max_file_bytes": music_library_mod.MAX_FILE_BYTES}
+
+    def _music_import_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        try:
+            imported = music_library_mod.import_files(project_dir, payload.get("files") if isinstance(payload.get("files"), list) else [])
+        except music_library_mod.MusicLibraryError as exc:
+            raise ConfigError(str(exc)) from exc
+        return {"ok": True, "imported": imported, "tracks": music_library_mod.list_tracks(project_dir)}
+
+    def music_import(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._music_import_locked, payload)
+
+    def _music_select_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        ep = comic_mod.load_episode(project_dir, str(payload.get("episode_id") or "")) if payload.get("episode_id") else comic_mod.load_episode(project_dir)
+        if not ep: raise ConfigError("还没有剧集")
+        track_id = str(payload.get("track_id") or "")
+        track = None
+        if track_id:
+            track = music_library_mod.get_track(project_dir, track_id)
+            if not track: raise ConfigError("音乐库里找不到这首音乐")
+            try: volume = float(payload.get("volume") if payload.get("volume") is not None else 0.16)
+            except (TypeError, ValueError): volume = 0.16
+            volume = max(0.0, min(1.0, volume))
+            ep["music"] = {"track_id": str(track["id"]), "title": str(track.get("title") or "未命名音乐"), "path": str(track["path"]), "volume": volume}
+        else:
+            ep.pop("music", None)
+        # The music changed: old video / draft metadata is no longer current.
+        ep.pop("dynamic_video", None); ep.pop("jianying", None)
+        try:
+            soundtrack_mod.ensure_soundtrack(project_dir, ep)
+        except Exception as exc:
+            raise ConfigError(f"音乐时间线准备失败：{type(exc).__name__}: {exc}") from exc
+        comic_mod.save_episode(project_dir, ep)
+        return {"ok": True, "episode": ep, "track": track, "tracks": music_library_mod.list_tracks(project_dir)}
+
+    def music_select(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._music_select_locked, payload)
+
+    def _music_delete_locked(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if pid not in self.registry: raise ConfigError("项目不存在")
+        project_dir = self.registry[pid]
+        track = music_library_mod.delete_track(project_dir, str(payload.get("track_id") or ""))
+        if not track: raise ConfigError("音乐库里找不到这首音乐")
+        cleared: list[str] = []
+        for summary in comic_mod.list_episodes(project_dir):
+            episode_id = str((summary or {}).get("id") or "")
+            ep = comic_mod.load_episode(project_dir, episode_id)
+            if not ep or (ep.get("music") or {}).get("track_id") != track.get("id"): continue
+            ep.pop("music", None); ep.pop("dynamic_video", None); ep.pop("jianying", None); ep.pop("soundtrack", None)
+            comic_mod.save_episode(project_dir, ep); cleared.append(episode_id)
+        return {"ok": True, "deleted": track, "cleared_episodes": cleared, "tracks": music_library_mod.list_tracks(project_dir)}
+
+    def music_delete(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._comic_run_locked(pid, self._music_delete_locked, payload)
+
     def comic_media_path(self, pid: str, relative: str) -> tuple[Path, str]:
-        """Resolve an episode image/audio path strictly inside this project's comic dir."""
+        """Resolve an episode image/audio/video path strictly inside this project's comic dir."""
         if pid not in self.registry: raise ConfigError("项目不存在")
         project_dir = self.registry[pid].resolve()
         comic_root = (project_dir / comic_mod.COMIC_DIR).resolve()
@@ -2331,7 +2974,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise ConfigError("媒体路径不属于当前作品") from exc
         if not candidate.is_file():
             raise ConfigError("媒体文件不存在")
-        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp3": "audio/mpeg", ".wav": "audio/wav"}.get(candidate.suffix.lower())
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".mp4": "video/mp4"}.get(candidate.suffix.lower())
         if not mime: raise ConfigError("不支持的媒体类型")
         return candidate, mime
 
@@ -2554,7 +3197,12 @@ class WorkbenchServer(ThreadingHTTPServer):
 
     def terrain_render_png(self, pid: str, chapter: int) -> bytes:
         meta = self.terrain_payload(pid, chapter)["terrain"]
-        data = render_terrain_png(meta)
+        _, ply_path = terrain_paths(self.registry[pid], chapter)
+        try:
+            ply_bytes = ply_path.read_bytes() if ply_path.is_file() else None
+        except OSError:
+            ply_bytes = None
+        data = render_terrain_png(meta, ply_bytes=ply_bytes, distance=3.05, target_y=0.34)
         target = self.registry[pid] / "terrain" / f"chapter-{int(chapter)}.png"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
@@ -3437,7 +4085,6 @@ class WorkbenchServer(ThreadingHTTPServer):
         payload["latest_chapter"] = latest
         payload["cast"] = list(rounds[-1].get("cast") or []) if rounds else []
         payload["terrain"] = {"chapter": latest, "name": (terrain_meta or {}).get("name"), "id": (terrain_meta or {}).get("id")} if terrain_meta else None
-        payload["terrain_meta"] = terrain_meta
         return payload
 
     @_state_locked
@@ -3959,7 +4606,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     # ---- responses -------------------------------------------------------
     def _send_json(self, status: int, payload: Any) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def _send_bytes(self, status: int, body: bytes) -> None:
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -3976,9 +4625,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
-        body_limit = 24 * 1024 * 1024 if urlparse(self.path).path.startswith("/api/import/") else 4 * 1024 * 1024
+        request_path = urlparse(self.path).path
+        body_limit = 24 * 1024 * 1024 if request_path.startswith("/api/import/") else 4 * 1024 * 1024
+        if request_path.startswith("/api/projects/") and request_path.endswith("/music/import"):
+            body_limit = 128 * 1024 * 1024
         if length > body_limit:
-            raise ConfigError("请求体太大；导入文件单次最多 12 MB")
+            raise ConfigError("请求体太大；音频单次最多 80 MB，文本导入单次最多 12 MB")
         raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else "{}"
         try:
             payload = json.loads(raw)
@@ -4005,20 +4657,26 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if path == "/" or path == "/index.html":
-                return self._serve_static("index.html")
+                # One frontend only: the old standalone library page was a
+                # second implementation of project management. Redirect legacy
+                # bookmarks to the maintained IDE.
+                self.send_response(302)
+                self.send_header("Location", "/ide/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if path in ("/ide", "/ide/"):
                 return self._serve_static("ide/index.html")
-            if path in ("/ide/app.js", "/ide/comic-ui.js", "/ide/gallery-ui.js", "/ide/style.css", "/ide/theme.css", "/ide/icon.svg", "/ide/icon-128.png"):
+            if path in ("/ide/app.js", "/ide/comic-ui.js", "/ide/gallery-ui.js", "/ide/dynamic-comic-ui.js", "/ide/music-library-ui.js", "/ide/terrain-visual.js", "/ide/style.css", "/ide/theme.css", "/ide/icon.svg", "/ide/icon-128.png"):
                 return self._serve_static(path.lstrip("/"))
-            if path.startswith("/static/"):
-                return self._serve_static(path[len("/static/"):])
             if path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
                 return
             if path == "/api/projects":
-                items = [self.server.project_summary(pid) for pid in self.server.registry]
-                return self._send_json(200, {"projects": items})
+                sig = tuple((pid, self.server.project_cache_signature(pid)) for pid in sorted(self.server.registry))
+                body = self.server.cached_json_body("projects", lambda: {"projects": [self.server.project_summary(pid) for pid in self.server.registry]}, signature=sig)
+                return self._send_bytes(200, body)
             if path == "/api/library":
                 return self._send_json(200, self.server.library_payload())
             if path == "/api/models/downloads":
@@ -4038,7 +4696,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 pid = self._pid(path)
                 rest = path.split("/")[4:]
                 if pid is not None and pid in self.server.registry and not rest:
-                    return self._send_json(200, self.server.project_detail(pid))
+                    running = bool(self.server.project_locks.get(pid) and self.server.project_locks[pid].locked())
+                    body = self.server.cached_json_body("detail:" + pid, lambda: self.server.project_detail(pid), signature=() if running else self.server.project_cache_signature(pid))
+                    return self._send_bytes(200, body)
                 if pid is not None and pid in self.server.registry and rest == ["comic", "media"]:
                     media_path, media_mime = self.server.comic_media_path(pid, (parse_qs(parsed.query).get("path") or [""])[0])
                     data = media_path.read_bytes()
@@ -4052,14 +4712,37 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return
                 if pid is not None and pid in self.server.registry and rest == ["memory"]:
                     return self._send_json(200, self.server.memory_listing(pid))
+                if pid is not None and pid in self.server.registry and rest == ["music"]:
+                    return self._send_json(200, self.server.music_library_payload(pid))
                 if pid is not None and pid in self.server.registry and rest == ["models"]:
                     return self._send_json(200, self.server.models_payload(pid))
                 if pid is not None and pid in self.server.registry and rest == ["shorthand"]:
-                    return self._send_json(200, self.server.shorthand_payload(pid))
+                    body = self.server.cached_json_body("shorthand:" + pid, lambda: self.server.shorthand_payload(pid), signature=self.server.project_cache_signature(pid))
+                    return self._send_bytes(200, body)
                 if pid is not None and pid in self.server.registry and rest == ["generation"]:
                     return self._send_json(200, self.server.generation_state(pid))
                 if pid is not None and pid in self.server.registry and rest == ["comic"]:
-                    return self._send_json(200, self.server.comic_state(pid))
+                    comic_query = parse_qs(parsed.query)
+                    include_files = (comic_query.get("files") or [""])[0].lower() in ("1", "true", "yes")
+                    episode_id = (comic_query.get("episode_id") or [""])[0] or None
+                    body = self.server.cached_json_body(
+                        f"comic:{pid}:{episode_id or '-'}:{int(include_files)}",
+                        lambda: self.server.comic_state(pid, include_files=include_files, episode_id=episode_id),
+                        signature=self.server.project_cache_signature(pid),
+                    )
+                    return self._send_bytes(200, body)
+                if pid is not None and pid in self.server.registry and rest == ["comic", "bundle"]:
+                    episode_id = (parse_qs(parsed.query).get("episode_id") or [""])[0] or None
+                    data = self.server.comic_bundle_bytes(pid, episode_id)
+                    download_name = f"spinning-mist-{episode_id or 'latest'}-package.zip"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if pid is not None and pid in self.server.registry and len(rest) >= 2 and rest[0] == "terrain":
                     try:
                         chapter = int(rest[1])
@@ -4141,13 +4824,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         return self._send_error_json(404, "任务不存在")
                     return self._send_json(200, {"id": job.id, "done": job.done, "events": len(job.events)})
             return self._send_error_json(404, "未找到：" + path)
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError, layer_split_mod.LayerSplitError, dynamic_comic_mod.DynamicComicError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")
 
     # ---- POST/PUT --------------------------------------------------------
     def do_POST(self) -> None:  # noqa: N802
+        self.server.invalidate_json_cache()
         path = urlparse(self.path).path
         try:
             payload = self._read_json_body()
@@ -4221,12 +4905,32 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.comic_export(pid, payload))
                 if rest == ["comic", "save"]:
                     return self._send_json(200, self.server.comic_save(pid, payload))
+                if rest == ["comic", "quality", "repair"]:
+                    return self._send_json(200, self.server.comic_repair(pid, payload))
+                if rest == ["comic", "shots", "regenerate"]:
+                    return self._send_json(200, self.server.comic_regenerate_shot(pid, payload))
+                if rest == ["comic", "episodes", "duplicate"]:
+                    return self._send_json(200, self.server.comic_episode_duplicate(pid, payload))
+                if rest == ["comic", "episodes", "rename"]:
+                    return self._send_json(200, self.server.comic_episode_rename(pid, payload))
+                if rest == ["comic", "episodes", "delete"]:
+                    return self._send_json(200, self.server.comic_episode_delete(pid, payload))
                 if rest == ["comic", "images", "plan"]:
                     return self._send_json(200, self.server.comic_images_plan(pid, payload))
                 if rest == ["comic", "images", "submit"]:
                     return self._send_json(200, self.server.comic_images_submit(pid, payload))
                 if rest == ["comic", "dubbing"]:
                     return self._send_json(200, self.server.comic_dubbing(pid, payload))
+                if rest == ["comic", "layers", "split"]:
+                    return self._send_json(200, self.server.comic_split_layers(pid, payload))
+                if rest == ["comic", "dynamic", "render"]:
+                    return self._send_json(200, self.server.comic_render_dynamic(pid, payload))
+                if rest == ["music", "import"]:
+                    return self._send_json(200, self.server.music_import(pid, payload))
+                if rest == ["music", "select"]:
+                    return self._send_json(200, self.server.music_select(pid, payload))
+                if rest == ["music", "delete"]:
+                    return self._send_json(200, self.server.music_delete(pid, payload))
                 if rest == ["comic", "gallery", "select"]:
                     return self._send_json(200, self.server.comic_gallery_select(pid, payload))
                 if rest == ["comic", "jianying", "export"]:
@@ -4282,12 +4986,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.shorthand_auto_bindings(pid))
                 return self._send_error_json(404, "未知接口")
             return self._send_error_json(404, "未知接口")
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError, layer_split_mod.LayerSplitError, dynamic_comic_mod.DynamicComicError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")
 
     def do_PUT(self) -> None:  # noqa: N802
+        self.server.invalidate_json_cache()
         path = urlparse(self.path).path
         try:
             payload = self._read_json_body()
@@ -4315,14 +5020,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.save_chapter(pid, number, payload.get("prose")))
                 return self._send_error_json(404, "未知接口")
             return self._send_error_json(404, "未知接口")
-        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError) as exc:
+        except (ConfigError, EngineError, LLMError, comic_mod.ComicError, imagegen_mod.ImageGenerationError, dubbing_mod.DubbingError, jianying_export_mod.JianyingExportError, layer_split_mod.LayerSplitError, dynamic_comic_mod.DynamicComicError) as exc:
             return self._send_error_json(400, str(exc))
         except Exception as exc:
             return self._send_error_json(500, f"服务器内部错误：{type(exc).__name__}: {exc}")
 
     # ---- static / SSE ----------------------------------------------------
     def _serve_static(self, filename: str) -> None:
-        content_types = {**STATIC_FILES, **IDE_STATIC_FILES}
+        content_types = IDE_STATIC_FILES
         if filename not in content_types:
             return self._send_error_json(404, "not found")
         file_path = STATIC_DIR / filename
