@@ -37,6 +37,7 @@
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/></symbol>
     <symbol id="i-tag" viewBox="0 0 24 24"><path d="M20 13 13 20l-9-9V4h7z"/><circle cx="8" cy="8" r="1.3"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/></symbol>
     <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v13M7 8l5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
@@ -151,6 +152,7 @@
         <button type="button" class="more-tool-btn" data-view="library" role="menuitem" title="项目库"><svg class="icon"><use href="#i-grid"></use></svg><span>项目库</span></button>
         <button type="button" class="more-tool-btn" data-view="search" role="menuitem" title="搜索 (Ctrl+Shift+F)"><svg class="icon"><use href="#i-search"></use></svg><span>全文搜索</span></button>
         <button type="button" class="more-tool-btn" data-view="models" role="menuitem" title="模型中心"><svg class="icon"><use href="#i-cpu"></use></svg><span>模型中心</span></button>
+        <button type="button" class="more-tool-btn" data-view="live2d" role="menuitem" title="按人物卡自动生成的 Live2D 纸偶工坊"><svg class="icon"><use href="#i-person"></use></svg><span>Live2D 纸偶</span></button>
         <div class="more-tools-title">关系与记忆</div>
         <button type="button" class="more-tool-btn" data-view="relations" role="menuitem"><svg class="icon"><use href="#i-network"></use></svg><span>关系图</span></button>
         <button type="button" class="more-tool-btn" data-view="memory" role="menuitem"><svg class="icon"><use href="#i-db"></use></svg><span>长期记忆</span></button>
@@ -229,6 +231,7 @@
       <span id="status-dirty" class="status-item hidden">● 未保存</span>
     </div>
     <div class="status-right">
+      <button type="button" id="status-resource" class="status-item" title="共享模型闸门与自动推进刹车：点击打开自动推进"><svg class="icon"><use href="#i-pause"></use></svg><span id="status-resource-text">闸门 · 待机</span></button>
       <button type="button" id="status-chapters" class="status-item" title="当前项目章节"><svg class="icon"><use href="#i-book"></use></svg><span id="status-next">下一章：—</span></button>
       <button type="button" id="status-timing" class="status-item" title="打开时间花费">⏱ <span id="status-time">—</span></button>
     </div>
@@ -265,6 +268,8 @@
   <script src="/ide/gallery-ui.js"></script>
   <script src="/ide/dynamic-comic-ui.js"></script>
   <script src="/ide/music-library-ui.js"></script>
+  <script src="/ide/live2d-ui.js"></script>
+  <script src="/ide/automation-ui.js"></script>
   <script src="/ide/terrain-visual.js"></script>
   <script src="/ide/app.js"></script>
 </body>

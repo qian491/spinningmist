@@ -103,6 +103,9 @@ const IDE = {
   shorthand: { data: null, loading: false, error: "", notationText: "", eventsText: "", busy: false },
   comic: comicDefaultState(),
   gallery: { selectedShotId: null, scrollLeft: 0, dubbingBusy: false, error: "", voiceOverrides: {}, includeNarration: true, forceVoice: false, viewMode: "clean", jianyingBusy: false, layerBusy: false, jianyingResult: null, dubLanguage: "zh", dubLanguageTouched: false },
+  live2d: live2dDefaultState(),
+  autorun: autorunDefaultState(),
+  resources: { data: null, loading: false },
 };
 
 async function api(path, options = {}) {
@@ -354,6 +357,7 @@ function markDirtyState() {
 /* ================================================================ boot & project loading */
 async function init() {
   bindStaticEvents();
+  if (typeof startResourceWatch === "function") startResourceWatch();
   try {
     const library = await api("/api/library");
     IDE.library = library;
@@ -421,12 +425,18 @@ async function loadProject(pid, { resetTabs = false, silent = false } = {}) {
   if (!IDE.activeView) IDE.activeView = "explorer";
   if (switching) {
     resetStreamLog(); IDE.activePhase = null; resetComicWorkspaceState();
+    stopLive2dAnimation();
+    IDE.live2d = live2dDefaultState();
+    resetAutomationState();
     terrainStopAutoLoop();
     Object.assign(IDE.terrain, { data: null, cloud: null, cloudTarget: null, target: null, error: "", loading: false, inspection: null, yaw: 0.62, pitch: 0.16, distance: 3.05, targetY: 0.34, autoRotate: false, viewPreset: "wide" });
   }
   syncGenerationState();
   renderEverything();
   restoreGenerationJobs(pid);
+  ensureLive2d();
+  ensureAutorun(true);
+  ensureResources(true);
   ensureRuntimeModels(true);
   ensureLocalModels(true);
   if (IDE.panelVisible && IDE.panelTab === "console") ensureConsoleSchema(true);
@@ -510,6 +520,7 @@ function addSpecialTab(kind, activate = true) {
     shorthand: { title: "人物速记", icon: "hash", iconCls: "icon-shorthand" },
     comic: { title: "短剧工坊", icon: "terrain", iconCls: "icon-terrain" },
     gallery: { title: "图库 · 配音", icon: "folder", iconCls: "icon-book" },
+    live2d: { title: "Live2D 纸偶", icon: "person", iconCls: "icon-live2d" },
   }[kind];
   let tab = IDE.tabs.find((item) => item.id === kind);
   if (!tab) {
@@ -632,9 +643,11 @@ function renderBreadcrumbs(tab) {
   else if (tab.kind === "shorthand") add("人物速记", "hash");
   else if (tab.kind === "comic") add("短剧工坊", "terrain");
   else if (tab.kind === "gallery") add("图库 · 时间轴与配音", "folder");
+  else if (tab.kind === "live2d") add("Live2D 纸偶工坊", "person");
 }
 
 function renderActiveEditor() {
+  if (typeof stopLive2dAnimation === "function") stopLive2dAnimation();
   const box = $("#editors");
   box.replaceChildren();
   const tab = activeTab();
@@ -674,6 +687,10 @@ function renderActiveEditor() {
   else if (tab.kind === "gallery") {
     pane = buildGalleryPane();
     if (!IDE.comic.data && !IDE.comic.loading) ensureComic();
+  }
+  else if (tab.kind === "live2d") {
+    pane = buildLive2dPane();
+    if (!IDE.live2d.data && !IDE.live2d.loading) ensureLive2d();
   }
   else pane = h("div", { class: "empty-editors", text: "未知编辑器类型" });
   box.appendChild(pane);
@@ -1346,7 +1363,7 @@ function renderActivityBar() {
 
 function renderSidebar() {
   updateLayoutClasses();
-  const titles = { explorer: "资源管理器", write: "创作控制", library: "项目库", search: "搜索", relations: "关系图", memory: "长期记忆", timing: "时间花费", models: "模型中心", terrain: "地形 3DGS", shorthand: "人物速记", comic: "短剧工坊", settings: "设定" };
+  const titles = { explorer: "资源管理器", write: "创作控制", library: "项目库", search: "搜索", relations: "关系图", memory: "长期记忆", timing: "时间花费", models: "模型中心", terrain: "地形 3DGS", shorthand: "人物速记", comic: "短剧工坊", live2d: "Live2D 纸偶", settings: "设定" };
   $("#sidebar-title").textContent = titles[IDE.activeView] || "资源管理器";
   const actions = $("#sidebar-actions");
   actions.replaceChildren();
@@ -1362,6 +1379,8 @@ function renderSidebar() {
     actions.appendChild(actionBtn("refresh", "重新扫描项目库", async () => { await refreshLibraryState(); renderSidebar(); toast("项目库已重新扫描"); }));
   } else if (IDE.activeView === "write") {
     actions.appendChild(actionBtn("refresh", "刷新当前项目数据", async () => { await refreshCurrentDetail(); renderSidebar(); }));
+  } else if (IDE.activeView === "live2d") {
+    actions.appendChild(actionBtn("refresh", "重新读取人物卡纸偶", async () => { await ensureLive2d(); toast("Live2D 纸偶已刷新"); }));
   }
   let content;
   if (IDE.activeView === "write") content = buildWriteView();
@@ -1373,6 +1392,7 @@ function renderSidebar() {
   else if (IDE.activeView === "models") content = buildModelsSidebar();
   else if (IDE.activeView === "terrain") content = buildTerrainSidebar();
   else if (IDE.activeView === "shorthand") content = buildShorthandSidebar();
+  else if (IDE.activeView === "live2d") content = live2dBuildSidebar();
   else if (IDE.activeView === "settings") content = buildSettingsSidebar();
   else content = buildExplorerView();
   $("#sidebar-content").replaceChildren(content);
@@ -1560,6 +1580,7 @@ function buildExplorerView() {
   }
   wrap.appendChild(treeGroup("cast", "角色与素材", "person", roleRows, String(detail.characters.length)));
   wrap.appendChild(treeGroup("weave", "数据视图", "db", [
+    treeRow({ label: "Live2D 纸偶工坊", iconName: "person", iconCls: "person", meta: `${(detail.live2d || {}).count || 0} 个`, title: "打开由人物卡自动生成的 Live2D 分层纸偶", onclick: () => activateView("live2d") }),
     treeRow({ label: "关系图", iconName: "network", iconCls: "person", meta: `${(detail.relations || []).length} 对`, onclick: () => { addSpecialTab("relations", true); renderTabs(); renderActiveEditor(); renderSidebar(); } }),
     treeRow({ label: "长期记忆", iconName: "db", iconCls: "book", meta: `${detail.memory.stats.chunks || 0} 片段`, onclick: () => { addSpecialTab("memory", true); renderTabs(); renderActiveEditor(); renderSidebar(); } }),
     treeRow({ label: "时间花费", iconName: "clock", iconCls: "json", meta: `${(detail.timing_report.rows || []).length} 阶段`, onclick: () => { addSpecialTab("timing", true); renderTabs(); renderActiveEditor(); renderSidebar(); } }),
@@ -1595,6 +1616,7 @@ function buildWriteView() {
   } else {
     wrap.appendChild(h("p", { class: "side-hint", style: "margin:0 0 8px", text: `尚未开篇。下一次生成第 1 章；每章写满 ${progress.target} 字前，新的生成都会作为剧情分叉续入当前章，新字数只计入当前章，写满后才开启下一章。` }));
   }
+  if (typeof buildAutorunPanel === "function") wrap.appendChild(buildAutorunPanel());
   if (latestAppearanceOrder()) {
     wrap.appendChild(h("div", { class: "side-section appearance-order-section" },
       h("div", { class: "side-title-row", style: "margin-bottom:4px" },
@@ -3259,12 +3281,12 @@ function buildShorthandPane() {
 
 /* ================================================================ activity/view switching */
 async function activateView(view) {
-  if (!["explorer", "write", "library", "search", "relations", "memory", "timing", "models", "terrain", "shorthand", "settings"].includes(view)) return;
+  if (!["explorer", "write", "library", "search", "relations", "memory", "timing", "models", "terrain", "shorthand", "live2d", "settings"].includes(view)) return;
   IDE.activeView = view;
   IDE.sidebarVisible = true;
   renderActivityBar();
   updateLayoutClasses();
-  if (["relations", "memory", "timing", "models", "terrain", "shorthand"].includes(view)) {
+  if (["relations", "memory", "timing", "models", "terrain", "shorthand", "live2d"].includes(view)) {
     if (!IDE.detail) { toast("请先打开一个项目", "error"); return; }
     addSpecialTab(view, true);
     renderTabs(); renderSidebar(); renderActiveEditor();
@@ -3272,8 +3294,10 @@ async function activateView(view) {
     if (view === "models") { ensureModelsCenter(); ensureRuntimeModels(); ensureLocalModels(); }
     if (view === "terrain") ensureTerrain();
     if (view === "shorthand") ensureShorthand();
+    if (view === "live2d") ensureLive2d();
     return;
   }
+  if (view === "write") { ensureAutorun(true); ensureResources(true); }
   if (view === "settings") {
     if (!IDE.detail) { toast("请先打开一个项目", "error"); return; }
     renderSidebar();
@@ -3485,6 +3509,7 @@ async function handleDeferredArchive(pid, archiveId, doneEvent, wasCurrent) {
 
 async function triggerGenerate() {
   if (!IDE.detail || !IDE.pid) { toast("请先打开一个项目", "error"); return; }
+  if (IDE.autorun && IDE.autorun.data && ["running", "waiting", "braking"].includes(IDE.autorun.data.status)) { toast("自动推进正在运行：请先在“自动推进 · 刹车点”里踩刹车，等本轮收尾后再手动生成", "error"); return; }
   const pid = IDE.pid;
   const existing = jobsForProject(pid);
   const activeJob = existing.find((job) => !job.queued) || null;
@@ -3544,7 +3569,7 @@ function connectJobEvents(job) {
     let ev;
     try { ev = JSON.parse(event.data); } catch (err) { return; }
     handleJobEvent(ev, job);
-    if (ev.type === "done" || ev.type === "error") { try { es.close(); } catch (err) { /* ignore */ } if (job.es === es) job.es = null; }
+    if (ev.type === "done" || ev.type === "error" || ev.type === "cancelled") { try { es.close(); } catch (err) { /* ignore */ } if (job.es === es) job.es = null; }
   };
   es.onerror = () => { /* EventSource retries while job is running; done/error closes above. */ };
 }
@@ -3678,6 +3703,17 @@ async function handleJobEvent(ev, job) {
     addOutput(`第 ${ev.record.number} 章剧情分叉 ${action.fork_index || ""} 已续入 +${action.chars_added || 0} 字（本章 ${action.chars_total || "?"}/${action.target_chars || "?"} 字，不计入下一章）`);
     return;
   }
+  if (ev.type === "cancelled") {
+    consoleAppend("[刹车] " + (ev.message || "排队任务已撤回"), "system");
+    removeJob();
+    if (isCurrent) {
+      appendStreamSystem("<b>已按刹车撤回：</b>" + escapeHtml(ev.message || "排队任务尚未开始，已撤回"));
+      toast(ev.message || "排队任务已按刹车撤回", "info");
+      renderSidebar(); renderStatusbar();
+      if (typeof ensureAutorun === "function") ensureAutorun(true);
+    }
+    return;
+  }
   if (ev.type === "done") {
     const archivedId = ev.deferred && ev.deferred.archive ? ev.deferred.archive : null;
     consoleAppend(`[完成] 第 ${ev.number} 章${ev.fork ? " · 剧情分叉" : ""}已保存${ev.action && ev.action.chars_total ? `（本章 ${ev.action.chars_total}/${ev.action.target_chars || "?"} 字）` : ""}${archivedId ? "；已按队列归档" : ""}。`, "success");
@@ -3714,6 +3750,8 @@ async function handleJobEvent(ev, job) {
     renderSidebar();
     renderStatusbar();
     await refreshAfterDone(ev);
+    if (typeof ensureAutorun === "function") ensureAutorun(true);
+    if (typeof ensureResources === "function") ensureResources(true);
     return;
   }
   if (ev.type === "error") {
@@ -3737,6 +3775,7 @@ async function handleJobEvent(ev, job) {
     renderSidebar(); renderStatusbar(); markDirtyState();
     if (archivedId) await handleDeferredArchive(pid, archivedId, ev, true);
     else await refreshAfterDone(null);
+    if (typeof ensureAutorun === "function") ensureAutorun(true);
   }
 }
 
@@ -4095,6 +4134,7 @@ function renderStatusbar() {
   }
   const tab = activeTab();
   $("#status-dirty").classList.toggle("hidden", !(tab && tab.dirty));
+  if (typeof renderResourceStatus === "function") renderResourceStatus();
 }
 
 // __PART2_END__
@@ -4688,7 +4728,9 @@ const COMMANDS = [
   { id: "open-memory", title: "视图: 长期记忆与语义检索", icon: "db" },
   { id: "open-timing", title: "视图: 时间花费", icon: "clock" },
   { id: "open-comic", title: "视图: 短剧工坊（剧本→分镜→质检→成片包）", icon: "terrain" },
-  { id: "open-gallery", title: "视图: 图库 · 分镜时间轴与角色配音", icon: "folder" },
+    { id: "open-gallery", title: "视图: 图库 · 分镜时间轴与角色配音", icon: "folder" },
+    { id: "open-live2d", title: "视图: Live2D 纸偶工坊（人物卡自动建档）", icon: "person" },
+    { id: "brake-auto-run", title: "创作: 自动推进刹车 / 暂停", detail: "当前轮保存后生效", icon: "pause" },
   { id: "focus-explorer", title: "视图: 资源管理器", icon: "files" },
   { id: "focus-search", title: "视图: 搜索", detail: "Ctrl+Shift+F", icon: "search" },
   { id: "toggle-sidebar", title: "查看: 切换侧边栏", detail: "Ctrl+B", icon: "sidebar" },
@@ -4771,6 +4813,15 @@ async function executeCommand(cmd) {
     case "open-timing": await activateView("timing"); break;
     case "open-comic": openComicWorkbench(); break;
     case "open-gallery": openGalleryWorkbench(); break;
+    case "open-live2d": await activateView("live2d"); break;
+    case "brake-auto-run": {
+      const status = IDE.autorun && IDE.autorun.data && IDE.autorun.data.status;
+      if (["running", "waiting"].includes(status)) autorunPost("pause");
+      else if (status === "paused") autorunPost("resume");
+      else if (status === "braking") toast("已经在刹车中：本轮保存后停车", "info");
+      else await activateView("write");
+      break;
+    }
     case "focus-explorer": await activateView("explorer"); break;
     case "focus-search": await activateView("search"); const s = $("#search-input"); if (s) s.focus(); break;
     case "toggle-sidebar": toggleSidebar(); break;
@@ -4865,6 +4916,11 @@ function bindStaticEvents() {
     ensureModelsCenter(); ensureRuntimeModels(true);
   });
   $("#status-embedding").addEventListener("click", () => activateView("memory"));
+  const resourceStatusBtn = $("#status-resource");
+  if (resourceStatusBtn) resourceStatusBtn.addEventListener("click", async () => {
+    await activateView("write");
+    setTimeout(() => { const panel = $("#autorun-panel"); if (panel) panel.scrollIntoView({ block: "center", behavior: "smooth" }); }, 120);
+  });
   $("#status-chapters").addEventListener("click", () => activateView("write"));
   $("#status-timing").addEventListener("click", () => activateView("timing"));
 

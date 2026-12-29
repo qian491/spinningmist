@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from .config import (
     RELATION_DIMENSIONS,
@@ -250,6 +251,8 @@ class NovelEngine:
         progress: Callable[[str], None] | None = None,
         base_url: str | None = None,
         stream_handler: Callable[[dict[str, Any]], None] | None = None,
+        resource_arbiter: Any | None = None,
+        resource_owner: str | None = None,
     ):
         self.project_dir = Path(project_dir).resolve()
         if not self.project_dir.is_dir():
@@ -268,6 +271,8 @@ class NovelEngine:
         else:
             self.embedding_client = None
         self.stream_handler = stream_handler
+        self.resource_arbiter = resource_arbiter
+        self.resource_owner = resource_owner or f"writer:{self.project_dir.name}"
         self._timing_buffer: list[dict[str, Any]] = []
         self._active_round: int | None = None
         self.initial_relations = load_relations(self.project_dir, self.characters)
@@ -441,6 +446,54 @@ class NovelEngine:
     def _select_client(self, purpose: str, character: str | None = None) -> Any:
         return self._provider_client(self.route_for(purpose, character))
 
+    def _shared_resource_for(self, client: Any) -> tuple[str, int, str] | None:
+        """Describe the single decode slot behind an OpenAI-compatible client.
+
+        Only clients with a real endpoint and config participate.  Lightweight
+        test doubles and CLI-only engines therefore keep their old behaviour,
+        while every workbench task reaching the same local llama-server shares
+        one FIFO gate sized from ``llm.server.parallel``.
+        """
+        base_url = str(getattr(client, "base_url", "") or "").strip().rstrip("/")
+        cfg = getattr(client, "cfg", None)
+        if not base_url or not isinstance(cfg, dict):
+            return None
+        parsed = urlparse(base_url)
+        host = (parsed.hostname or "").lower()
+        local = host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+        model = str(cfg.get("model") or host or "model")
+        if local:
+            server = cfg.get("server") if isinstance(cfg.get("server"), dict) else {}
+            try:
+                capacity = int(server.get("parallel") or cfg.get("parallel") or 1)
+            except (TypeError, ValueError):
+                capacity = 1
+            label = f"本地模型 · {model}"
+            key = f"llm:local:{base_url}"
+        else:
+            try:
+                capacity = int(cfg.get("max_concurrency") or 4)
+            except (TypeError, ValueError):
+                capacity = 4
+            label = f"云端模型 · {model}"
+            key = f"llm:api:{base_url}"
+        return key, max(1, min(64, capacity)), label
+
+    def _shared_embedding_resource_for(self, client: Any) -> tuple[str, int, str] | None:
+        """The embedding llama-server is also started with one slot by default."""
+        base_url = str(getattr(client, "base_url", "") or "").strip().rstrip("/")
+        cfg = getattr(client, "cfg", None)
+        if not base_url or not isinstance(cfg, dict):
+            return None
+        host = (urlparse(base_url).hostname or "").lower()
+        local = host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+        model = str(cfg.get("model") or "embedding")
+        try:
+            capacity = 1 if local else int(cfg.get("max_concurrency") or 4)
+        except (TypeError, ValueError):
+            capacity = 1
+        return f"embedding:{base_url}", max(1, min(32, capacity)), f"向量模型 · {model}"
+
     def _temperature(self, purpose: str, client: Any | None = None) -> float:
         base = float((getattr(client, "cfg", None) or self.settings["llm"])["temperature"])
         if purpose == "summary":
@@ -510,10 +563,35 @@ class NovelEngine:
             }
             if on_token is not None:
                 call_kwargs["on_token"] = on_token
-            text = client.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                **call_kwargs,
-            )
+            lease = None
+            if self.resource_arbiter is not None:
+                target = self._shared_resource_for(client)
+                if target is not None:
+                    resource_key, capacity, resource_label = target
+                    self.resource_arbiter.configure(resource_key, capacity=capacity, label=resource_label)
+
+                    def waiting(snapshot: dict[str, Any]) -> None:
+                        ahead = max(0, int(snapshot.get("position") or 1) - 1)
+                        self._emit(
+                            f"共享模型闸门：{snapshot.get('label') or resource_label} "
+                            f"{snapshot.get('active_count', 0)}/{snapshot.get('capacity', capacity)} 在运行，"
+                            f"前面 {ahead} 个任务；已按 FIFO 排队，轮到后自动继续…"
+                        )
+
+                    lease = self.resource_arbiter.acquire(
+                        resource_key,
+                        owner=self.resource_owner,
+                        label=f"{self.resource_owner} · {purpose}",
+                        on_wait=waiting,
+                    )
+            try:
+                text = client.chat(
+                    [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                    **call_kwargs,
+                )
+            finally:
+                if lease is not None:
+                    lease.release()
         except Exception as exc:
             self._stream(
                 {
@@ -561,7 +639,28 @@ class NovelEngine:
         if self.embedding_client is None:
             raise LLMError("本地向量记忆未启用；请在 settings.json 中开启 embedding.enabled 与 features.memory。")
         started = time.perf_counter()
-        vectors = self.embedding_client.embed(texts)
+        lease = None
+        if self.resource_arbiter is not None:
+            target = self._shared_embedding_resource_for(self.embedding_client)
+            if target is not None:
+                resource_key, capacity, resource_label = target
+                self.resource_arbiter.configure(resource_key, capacity=capacity, label=resource_label)
+
+                def waiting(snapshot: dict[str, Any]) -> None:
+                    ahead = max(0, int(snapshot.get("position") or 1) - 1)
+                    self._emit(
+                        f"共享向量模型闸门：{resource_label} 忙，前面 {ahead} 个任务；已按 FIFO 排队，轮到后自动继续…"
+                    )
+
+                lease = self.resource_arbiter.acquire(
+                    resource_key, owner=self.resource_owner,
+                    label=f"{self.resource_owner} · {label}", on_wait=waiting,
+                )
+        try:
+            vectors = self.embedding_client.embed(texts)
+        finally:
+            if lease is not None:
+                lease.release()
         wall_ms = (time.perf_counter() - started) * 1000.0
         metrics = dict(getattr(self.embedding_client, "last_metrics", {}) or {})
         entry: dict[str, Any] = {

@@ -977,3 +977,97 @@ button.status-item:hover { background: #2a2d2e; }
   .terrain-preview-foot { flex-direction: column; }
   .terrain-preview-foot span:last-child { text-align: left; }
 }
+
+/* ============================================================================
+   Live2D Lite — card-driven 2.5D puppets
+   ============================================================================ */
+.live2d-pane { max-width: 1320px; }
+.live2d-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; }
+.live2d-head-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.live2d-kicker { display: inline-block; margin-bottom: 5px; color: #74bedb; font: 10px/1.4 Consolas, "Microsoft YaHei UI", monospace; letter-spacing: .14em; }
+.l2d-layout { display: grid; grid-template-columns: minmax(330px, 540px) minmax(250px, 1fr); gap: 18px; align-items: start; }
+.l2d-stage-card { overflow: hidden; border: 1px solid #30475b; border-radius: 4px; background: #10151d; box-shadow: 0 10px 26px rgba(0, 0, 0, .24); }
+.l2d-stage-topline { display: flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 11px; border-bottom: 1px solid rgba(142, 178, 204, .16); background: rgba(14, 24, 35, .85); color: #a9c1d4; font: 10px/1.4 Consolas, "Microsoft YaHei UI", monospace; letter-spacing: .03em; }
+.l2d-ready-dot { width: 6px; height: 6px; border-radius: 50%; background: #4ec9b0; box-shadow: 0 0 8px rgba(78, 201, 176, .9); }
+.l2d-stage-mode { margin-left: auto; color: #6b8ca5; letter-spacing: .12em; }
+.l2d-stage { position: relative; display: flex; align-items: center; justify-content: center; height: min(60vh, 590px); min-height: 340px; overflow: hidden; cursor: crosshair; background: radial-gradient(ellipse at 50% 35%, #2c445b 0%, #172432 48%, #0c1119 100%); }
+.l2d-stage::before { content: ""; position: absolute; inset: 12px; border: 1px solid rgba(152, 190, 217, .10); pointer-events: none; }
+.l2d-stage::after { content: ""; position: absolute; left: 18%; right: 18%; bottom: 5%; height: 1px; background: rgba(179, 210, 236, .16); pointer-events: none; }
+.l2d-stage .l2d-svg { position: relative; z-index: 1; display: block; width: 100%; height: 100%; overflow: visible; user-select: none; }
+.l2d-stage-footer { display: flex; justify-content: space-between; gap: 8px; padding: 7px 11px; border-top: 1px solid rgba(142, 178, 204, .16); background: rgba(14, 24, 35, .85); color: #7790a3; font-size: 10.5px; line-height: 1.45; }
+.l2d-controls { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; padding: 11px 12px; border: 1px solid #2b2b2b; border-radius: 4px; background: #252526; }
+.l2d-control-block { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
+.l2d-control-label { min-width: 52px; color: #9d9d9d; font-size: 10.5px; letter-spacing: .04em; }
+.l2d-expr-row, .l2d-action-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.l2d-expr-btn { padding: 4px 10px; border: 1px solid #3c3c3c; border-radius: 2px; background: transparent; color: #b8b8b8; font: 11.5px/1.35 "Microsoft YaHei UI", sans-serif; cursor: pointer; }
+.l2d-expr-btn:hover { border-color: #5f8ea8; color: #f0f0f0; }
+.l2d-expr-btn.active, .l2d-action-row .vsc-btn.active { border-color: #3e9fbb; background: rgba(62, 159, 187, .16); color: #e7f7ff; }
+.l2d-profile-card { padding: 18px 18px 16px; border: 1px solid #2f3f4d; border-radius: 4px; background: #222930; }
+.l2d-profile-eyebrow { color: #7ea7bd; font: 9.5px/1.4 Consolas, "Microsoft YaHei UI", monospace; letter-spacing: .13em; }
+.l2d-profile-card h3 { margin: 9px 0 2px; color: #f0f3f6; font-size: 22px; font-weight: 500; letter-spacing: .03em; }
+.l2d-role { min-height: 18px; margin: 0 0 11px; color: #a7b0b8; font-size: 11.5px; line-height: 1.55; }
+.l2d-chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
+.l2d-chip { padding: 2px 7px; border: 1px solid rgba(124, 168, 193, .28); border-radius: 2px; background: rgba(86, 147, 181, .08); color: #b8d2e0; font-size: 10.5px; line-height: 1.55; }
+.l2d-facts { display: grid; gap: 0; margin: 0 0 12px; border-top: 1px solid #303f4d; }
+.l2d-facts > div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid #2a3641; color: #899caa; font-size: 10.5px; line-height: 1.5; }
+.l2d-facts b, .l2d-facts code { color: #d5e1e8; font: 11px/1.5 Consolas, "Microsoft YaHei UI", monospace; font-weight: 400; text-align: right; }
+.l2d-tip { margin: 0 0 12px; color: #839aaa; font-size: 11px; line-height: 1.7; }
+.l2d-rig-details { border-top: 1px solid #303f4d; padding-top: 8px; color: #a9bcc8; font-size: 11px; line-height: 1.65; }
+.l2d-rig-details summary { cursor: pointer; color: #8eb6ca; }
+.l2d-rig-details ul { margin: 6px 0; padding-left: 16px; }
+.l2d-rig-details p { margin: 0; color: #839aaa; }
+.live2d-footnote { margin: 16px 0 0; padding: 8px 10px; border-left: 2px solid #5d91a9; background: rgba(84, 139, 163, .08); color: #8da6b7; font-size: 11px; line-height: 1.7; }
+.live2d-error { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid #78444c; border-radius: 2px; background: rgba(170, 65, 74, .12); color: #f0b5ad; font-size: 12px; }
+.l2d-char-row { display: flex; align-items: center; gap: 9px; width: 100%; margin: 4px 0; padding: 7px 8px; border: 1px solid #2b353e; border-radius: 3px; background: #1c242b; color: #c9d8e2; text-align: left; cursor: pointer; }
+.l2d-char-row:hover { border-color: #47657b; background: #232e38; }
+.l2d-char-row.active { border-color: #4992ad; background: #233746; }
+.l2d-char-avatar { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 30px; width: 30px; height: 30px; border-radius: 50%; background: #31495d; color: #e0f2ff; font-size: 12px; font-weight: 600; }
+.l2d-char-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
+.l2d-char-main b { font-size: 12.5px; font-weight: 500; color: #e4ebf1; }
+.l2d-char-main small { overflow: hidden; color: #7f98aa; font-size: 10px; line-height: 1.45; white-space: nowrap; text-overflow: ellipsis; }
+.l2d-live-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #54c4c1; box-shadow: 0 0 7px rgba(84, 196, 193, .8); }
+
+/* ============================================================================
+   Auto progress brakes + shared resource gate
+   ============================================================================ */
+.status-item.busy { color: #8cc9e8 !important; }
+.status-item.waiting { color: #e7c784 !important; }
+.autorun-box { margin-top: 12px; padding: 10px 10px 9px; border: 1px solid #324452; border-radius: 4px; background: #1c2329; }
+.autorun-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.autorun-head b { display: block; color: #dce9f0; font-size: 12px; font-weight: 600; letter-spacing: .01em; }
+.autorun-head small { display: block; margin-top: 2px; color: #7f98a2; font-size: 10px; line-height: 1.5; }
+.autorun-badge { flex: none; max-width: 48%; padding: 2px 6px; border: 1px solid #39505f; border-radius: 2px; color: #a7c0ce; font-size: 9.5px; line-height: 1.5; text-align: right; }
+.autorun-badge.running, .autorun-badge.waiting { border-color: #347a92; background: rgba(50, 135, 163, .13); color: #9bd8ea; }
+.autorun-badge.braking { border-color: #98793d; background: rgba(183, 139, 58, .12); color: #efd18b; }
+.autorun-badge.paused { border-color: #a08145; background: rgba(172, 129, 49, .16); color: #f4d28c; }
+.autorun-badge.completed { border-color: #3e8a75; color: #9ee0cc; }
+.autorun-badge.error { border-color: #944b53; color: #f5a8a0; }
+.autorun-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-top: 8px; }
+.autorun-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: #b4c5cf; font-size: 10.5px; line-height: 1.4; }
+.autorun-field > span { color: #a9bdc8; }
+.autorun-field > small { color: #718894; font-size: 9px; line-height: 1.4; }
+.autorun-number.vsc-input { box-sizing: border-box; width: 100%; height: 24px; min-height: 0; padding: 2px 5px; border-color: #3a4e5a; background: #131a20; color: #d8e8f0; font: 11.5px/1.3 Consolas, "Microsoft YaHei UI", monospace; }
+.autorun-number:disabled { opacity: .6; }
+.autorun-help { margin: 7px 0 0; color: #7f969f; font-size: 10.5px; line-height: 1.65; }
+.autorun-stats { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; color: #a9c1ce; font-size: 10px; line-height: 1.5; }
+.autorun-progress { height: 4px; overflow: hidden; border-radius: 1px; background: #11181e; }
+.autorun-progress i { display: block; height: 100%; border-radius: 1px; background: #4c9caf; transition: width .25s ease; }
+.autorun-reason { margin-top: 7px; padding: 6px 7px; border-left: 2px solid #6b8ea0; background: rgba(97, 137, 157, .10); color: #b4ccd9; font-size: 10.5px; line-height: 1.65; }
+.autorun-reason.paused, .autorun-reason.braking { border-left-color: #d0a24c; background: rgba(175, 134, 55, .12); color: #efd9a6; }
+.autorun-reason.error { border-left-color: #bb6465; background: rgba(165, 78, 77, .13); color: #f0b5ad; }
+.autorun-reason.completed { border-left-color: #54a18c; }
+.autorun-current { margin-top: 5px; color: #87a9bb; font: 10px/1.5 Consolas, "Microsoft YaHei UI", monospace; overflow-wrap: anywhere; }
+.autorun-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.autorun-actions .vsc-btn { flex: 1 1 110px; justify-content: center; min-height: 26px; font-size: 11px; }
+.autorun-resource-live { display: flex; flex-direction: column; gap: 3px; margin-top: 9px; padding-top: 7px; border-top: 1px solid #2d3d48; color: #7893a3; font-size: 10px; line-height: 1.5; }
+.autorun-resource-line { display: flex; justify-content: space-between; gap: 6px; color: #8fb1c3; }
+.autorun-resource-tag { color: #6f8795; font-size: 9px; }
+.autorun-resource-row { display: flex; flex-direction: column; gap: 1px; padding: 4px 6px; border-radius: 2px; background: rgba(13, 22, 28, .55); color: #8198a8; }
+.autorun-resource-row b { color: #bdd3de; font-size: 10px; font-weight: 500; }
+.autorun-resource-row small { color: #caa969; font-size: 9.5px; line-height: 1.5; overflow-wrap: anywhere; }
+@media (max-width: 930px) {
+  .l2d-layout { grid-template-columns: 1fr; }
+  .live2d-head { flex-direction: column; }
+  .live2d-head-actions { justify-content: flex-start; }
+  .l2d-stage { height: min(60vh, 520px); }
+}

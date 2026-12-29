@@ -69,6 +69,9 @@ from . import jianying_export as jianying_export_mod
 from . import layer_split as layer_split_mod
 from . import music_library as music_library_mod
 from . import soundtrack as soundtrack_mod
+from . import live2d as live2d_mod
+from .auto_run import AutoRunManager
+from .resource_arbiter import FairLock, ResourceArbiter
 from .staging import appearance_markdown, project_appearance_orders
 
 STATIC_DIR = Path(__file__).resolve().parent / "web"
@@ -81,6 +84,8 @@ IDE_STATIC_FILES = {
     "ide/gallery-ui.js": "application/javascript",
     "ide/dynamic-comic-ui.js": "application/javascript",
     "ide/music-library-ui.js": "application/javascript",
+    "ide/live2d-ui.js": "application/javascript",
+    "ide/automation-ui.js": "application/javascript",
     "ide/terrain-visual.js": "application/javascript",
     "ide/style.css": "text/css",
     "ide/theme.css": "text/css",
@@ -280,13 +285,15 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.engines: dict[str, NovelEngine] = {}
         self._character_card_signatures: dict[str, tuple[tuple[str, int, int], ...]] = {}
         self.engine_lock = threading.Lock()
-        self.project_locks: dict[str, threading.Lock] = {}
+        self.project_locks: dict[str, FairLock] = {}
         self.active_jobs: dict[str, GenerationJob] = {}
         self.jobs: dict[str, GenerationJob] = {}
         self.job_queues: dict[str, list[GenerationJob]] = {}
         self.deferred_actions: dict[str, list[dict[str, Any]]] = {}
         self.state_locks: dict[str, threading.RLock] = {}
         self.scheduler_lock = threading.Lock()
+        self.resources = ResourceArbiter()
+        self.auto_run = AutoRunManager(self)
         self._json_cache: dict[str, tuple[float, tuple[Any, ...], bytes]] = {}
         self._json_cache_lock = threading.Lock()
         self.sandbox_root = self.root / ".generation-sandboxes"
@@ -325,6 +332,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         paths = [base / name for name in ("state.json", "settings.json", "relations.json", "world.json", "characters.json", "shorthand.json", "novel.md", "memory_vectors.json")]
         paths.extend(sorted((base / "characters").glob("*/character.json")))
         paths.extend(sorted((base / "comic" / "episodes").glob("*.json")))
+        if (base / "live2d" / "index.json").is_file():
+            paths.append(base / "live2d" / "index.json")
         out = []
         for path in paths:
             try:
@@ -391,7 +400,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 # Broken projects stay registered so the API can report details.
                 pass
         for pid in registry:
-            self.project_locks.setdefault(pid, threading.Lock())
+            self.project_locks.setdefault(pid, FairLock())
             self.state_locks.setdefault(pid, threading.RLock())
         for pid in set(registry) - old_ids:
             self._migrate_project_abbreviations(registry[pid])
@@ -646,6 +655,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         return NovelEngine(
             project,
             base_url=self.base_url_override,
+            resource_arbiter=self.resources,
+            resource_owner=f"小说 {pid}",
             **kwargs,
         )
 
@@ -680,6 +691,8 @@ class WorkbenchServer(ThreadingHTTPServer):
             progress=progress,
             stream_handler=stream,
             base_url=self.base_url_override,
+            resource_arbiter=self.resources,
+            resource_owner=f"章节 {job.project_id}",
             **kwargs,
         )
 
@@ -810,6 +823,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             load_project(dest)
             load_settings(dest)
             shorthand_mod.ensure_shorthand(dest)
+            live2d_mod.ensure_live2d_project(dest)
             self._meta["projects"][name] = {"favorite": False, "tags": tags}
             self._save_meta()
             self.refresh_registry()
@@ -853,6 +867,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             load_project(dest)
             load_settings(dest)
             shorthand_mod.ensure_shorthand(dest)
+            live2d_mod.ensure_live2d_project(dest)
             source_meta = self._get_meta(source_id)
             tags = _normalize_tags(payload.get("tags")) if "tags" in payload else list(source_meta["tags"])
             self._meta["projects"][name] = {"favorite": False, "tags": tags}
@@ -1920,6 +1935,10 @@ class WorkbenchServer(ThreadingHTTPServer):
     def project_detail(self, pid: str) -> dict[str, Any]:
         abbreviation_ledger, abbreviation_rule = self._ensure_name_abbreviation_table(pid)
         engine = self.engine(pid)
+        try:
+            live2d_info = live2d_mod.ensure_live2d_project(self.registry[pid])
+        except Exception as exc:
+            live2d_info = {"ok": False, "count": 0, "models": [], "rebuilt": 0, "error": f"{type(exc).__name__}: {exc}"}
         state = engine.state
         world = asdict(engine.project)
         characters = [asdict(character) for character in engine.characters]
@@ -1989,7 +2008,45 @@ class WorkbenchServer(ThreadingHTTPServer):
             "next_round": len(rounds) + 1,
             "chapter_target_chars": chapter_target_chars,
             "latest_chapter": latest_chapter,
+            "live2d": {
+                "ok": bool(live2d_info.get("ok", True)),
+                "engine": live2d_mod.ENGINE,
+                "count": int(live2d_info.get("count") or 0),
+                "rebuilt": int(live2d_info.get("rebuilt") or 0),
+                "models": live2d_info.get("models") or [],
+                "error": live2d_info.get("error") or "",
+            },
         }
+
+    def live2d_payload(self, pid: str, name: str | None = None, *, force: bool = False) -> dict[str, Any]:
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        if force and name and not any(character.name == name for character in self.engine(pid).characters):
+            raise ConfigError(f"角色不存在：{name}")
+        return live2d_mod.live2d_payload(self.registry[pid], name=name, force=force)
+
+    def resources_payload(self) -> dict[str, Any]:
+        snapshot = self.resources.snapshot()
+        gates: list[dict[str, Any]] = []
+        with self.scheduler_lock:
+            for pid, lock in sorted(self.project_locks.items()):
+                if pid not in self.registry:
+                    continue
+                locked = bool(lock.locked()) if hasattr(lock, "locked") else bool(lock)
+                waiting = int(getattr(lock, "waiting", 0) or 0)
+                if locked or waiting or pid in self.active_jobs or self.job_queues.get(pid):
+                    gates.append({
+                        "project_id": pid, "locked": locked, "waiting": waiting,
+                        "active_job": bool(self.active_jobs.get(pid)),
+                        "queued_jobs": len(self.job_queues.get(pid) or []),
+                    })
+            active_runs = [self.auto_run.snapshot(pid) for pid in sorted(self._auto_run_pids())]
+        snapshot["project_gates"] = gates
+        snapshot["auto_runs"] = active_runs
+        return snapshot
+
+    def _auto_run_pids(self) -> list[str]:
+        return [pid for pid in self.registry if self.auto_run.snapshot(pid).get("status") not in (None, "idle")]
 
     def memory_listing(self, pid: str) -> dict[str, Any]:
         engine = self.engine(pid)
@@ -2100,8 +2157,6 @@ class WorkbenchServer(ThreadingHTTPServer):
     def _comic_guard(self, pid: str) -> None:
         if pid not in self.registry:
             raise ConfigError("项目不存在")
-        if self.active_jobs.get(pid) or self.job_queues.get(pid):
-            raise EngineError("小说章节正在生成中，等本轮完成后再生成AI漫剧")
 
     def _comic_chapters(self, engine: NovelEngine, raw: Any) -> list[dict[str, Any]]:
         rounds = engine.state.get("rounds") or []
@@ -2569,9 +2624,12 @@ class WorkbenchServer(ThreadingHTTPServer):
         return result
 
     def _comic_run_locked(self, pid: str, action, payload: dict[str, Any], **kwargs):
-        self._comic_guard(pid)
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
         lock = self.project_locks[pid]
-        if not lock.acquire(blocking=False): raise EngineError("该项目正在生成小说章节或另一项任务，请稍候")
+        # Wait for the current chapter / other task instead of failing the click.
+        # FairLock wakes waiters in arrival order, so comic work cannot starve.
+        lock.acquire()
         try: return action(pid, payload, **kwargs)
         finally: lock.release()
 
@@ -2582,9 +2640,10 @@ class WorkbenchServer(ThreadingHTTPServer):
         return self._comic_run_locked(pid, self._comic_storyboard_locked, payload)
 
     def comic_pipeline(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
-        self._comic_guard(pid)
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
         lock = self.project_locks[pid]
-        if not lock.acquire(blocking=False): raise EngineError("该项目正在生成小说章节或另一项任务，请稍候")
+        lock.acquire()
         try:
             script_res = self._comic_script_locked(pid, payload)
             eid = script_res["episode"]["id"]
@@ -2821,7 +2880,6 @@ class WorkbenchServer(ThreadingHTTPServer):
         return {"ok": True, "episode": ep, "dubbing": result, "episodes": comic_mod.list_episodes(project_dir)}
 
     def comic_dubbing(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
-        self._comic_guard(pid)
         return self._comic_run_locked(pid, self._comic_dubbing_locked, payload)
 
     def comic_gallery_select(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -4543,6 +4601,60 @@ class WorkbenchServer(ThreadingHTTPServer):
                     pass
         return report
 
+    def cancel_queued_job(self, pid: str, job_id: str, message: str = "排队任务已撤回") -> bool:
+        """Withdraw one not-yet-started generation job (used by auto-run brakes)."""
+        with self.scheduler_lock:
+            queue = self.job_queues.get(pid) or []
+            job = next((item for item in queue if item.id == job_id), None)
+            if job is None:
+                return False
+            queue.remove(job)
+            if not queue:
+                self.job_queues.pop(pid, None)
+            self.jobs.pop(job_id, None)
+        job.queued = False
+        job.finish({"type": "cancelled", "project_id": pid, "job_id": job_id, "message": message})
+        return True
+
+    def _dispatch_queued_generation(self, pid: str) -> None:
+        """Wait for a non-chapter task to release the fair project lock, then launch the queued job."""
+        lock = self.project_locks.get(pid)
+        if lock is None:
+            return
+        while True:
+            if not lock.acquire(timeout=0.25):
+                with self.scheduler_lock:
+                    if pid not in self.registry or not self.job_queues.get(pid) or self.active_jobs.get(pid):
+                        return
+                continue
+            with self.scheduler_lock:
+                queue = self.job_queues.get(pid) or []
+                if self.active_jobs.get(pid) or not queue:
+                    lock.release()
+                    return
+                job = queue[0]
+            try:
+                self._launch_job(job)
+                return
+            except Exception as exc:
+                with self.scheduler_lock:
+                    if job in (self.job_queues.get(pid) or []):
+                        self.job_queues[pid].remove(job)
+                    if self.active_jobs.get(pid) is job:
+                        self.active_jobs.pop(pid, None)
+                    if not self.job_queues.get(pid):
+                        self.job_queues.pop(pid, None)
+                self._cleanup_sandbox(job)
+                job.queued = False
+                job.finish({"type": "error", "project_id": pid, "job_id": job.id, "message": f"排队任务启动失败：{exc}"})
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+                with self.scheduler_lock:
+                    if not self.job_queues.get(pid):
+                        return
+
     def start_generation(
         self,
         pid: str,
@@ -4567,6 +4679,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             relation_overrides=manual_relations,
         )
         self.jobs[job.id] = job
+        dispatch = False
         with self.scheduler_lock:
             busy = pid in self.active_jobs or bool(self.job_queues.get(pid))
             if busy:
@@ -4575,9 +4688,18 @@ class WorkbenchServer(ThreadingHTTPServer):
                 return job
             lock = self.project_locks[pid]
             if not lock.acquire(blocking=False):
-                self.jobs.pop(job.id, None)
-                raise EngineError("该项目已有章节正在生成，请稍候")
-            self.active_jobs[pid] = job
+                # A comic/import/rename task owns the fair project lock (or an
+                # earlier waiter is first in line).  Keep the request instead of
+                # throwing it away: a dispatcher starts it as soon as the lock
+                # becomes available in FIFO order.
+                job.queued = True
+                self.job_queues.setdefault(pid, []).append(job)
+                dispatch = True
+            else:
+                self.active_jobs[pid] = job
+        if dispatch:
+            threading.Thread(target=self._dispatch_queued_generation, args=(pid,), name="llama-ccp-generation-dispatch", daemon=True).start()
+            return job
         try:
             self._launch_job(job)
             return job
@@ -4667,7 +4789,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             if path in ("/ide", "/ide/"):
                 return self._serve_static("ide/index.html")
-            if path in ("/ide/app.js", "/ide/comic-ui.js", "/ide/gallery-ui.js", "/ide/dynamic-comic-ui.js", "/ide/music-library-ui.js", "/ide/terrain-visual.js", "/ide/style.css", "/ide/theme.css", "/ide/icon.svg", "/ide/icon-128.png"):
+            if path in ("/ide/app.js", "/ide/comic-ui.js", "/ide/gallery-ui.js", "/ide/dynamic-comic-ui.js", "/ide/music-library-ui.js", "/ide/live2d-ui.js", "/ide/automation-ui.js", "/ide/terrain-visual.js", "/ide/style.css", "/ide/theme.css", "/ide/icon.svg", "/ide/icon-128.png"):
                 return self._serve_static(path.lstrip("/"))
             if path == "/favicon.ico":
                 self.send_response(204)
@@ -4679,6 +4801,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return self._send_bytes(200, body)
             if path == "/api/library":
                 return self._send_json(200, self.server.library_payload())
+            if path == "/api/resources":
+                return self._send_json(200, self.server.resources_payload())
             if path == "/api/models/downloads":
                 return self._send_json(200, self.server.download_manager.snapshot())
             if path == "/api/runtime/models":
@@ -4716,6 +4840,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.music_library_payload(pid))
                 if pid is not None and pid in self.server.registry and rest == ["models"]:
                     return self._send_json(200, self.server.models_payload(pid))
+                if pid is not None and pid in self.server.registry and rest == ["live2d"]:
+                    name = (parse_qs(parsed.query).get("name") or [None])[0] or None
+                    return self._send_json(200, self.server.live2d_payload(pid, name))
+                if pid is not None and pid in self.server.registry and rest == ["auto-run"]:
+                    return self._send_json(200, self.server.auto_run.api_payload(pid))
                 if pid is not None and pid in self.server.registry and rest == ["shorthand"]:
                     body = self.server.cached_json_body("shorthand:" + pid, lambda: self.server.shorthand_payload(pid), signature=self.server.project_cache_signature(pid))
                     return self._send_bytes(200, body)
@@ -4880,6 +5009,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.create_character(pid, payload))
                 if rest == ["characters", "actor-model"]:
                     return self._send_json(200, self.server.set_character_actor_model(pid, payload))
+                if rest == ["live2d", "rebuild"]:
+                    name = str(payload.get("name") or "").strip() or None
+                    return self._send_json(200, self.server.live2d_payload(pid, name, force=True))
+                if rest and rest[0] == "auto-run" and len(rest) == 2 and rest[1] in ("start", "pause", "resume", "stop"):
+                    action = rest[1]
+                    if action == "start":
+                        return self._send_json(200, self.server.auto_run.start(pid, payload))
+                    return self._send_json(200, getattr(self.server.auto_run, action)(pid))
                 if rest == ["generate"]:
                     note = str(payload.get("note") or "")
                     overrides = payload.get("overrides") or {}

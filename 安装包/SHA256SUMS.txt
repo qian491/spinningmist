@@ -1,1 +1,1 @@
-e3a863bccb476044d2b6ff21cc55e221db9b79878a58212fa8eac0c67338b960  SpinningMist-Setup-0.10.0.exe
+b3471a90f49455ba2a61b3329b845dc8b19ac60e692fa7be3392fdee86581c90  SpinningMist-Setup-0.11.0.exe
