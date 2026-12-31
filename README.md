@@ -2,25 +2,25 @@
 本地小说创作、长线角色记忆，以及从小说到 AI 漫剧交接包的一体化桌面工具。  
 技术栈：Python 后端 + 原生 JavaScript 工作台 + Electron 外壳；支持 Windows ARM64。
 
-**当前最新版：v0.11.0** · [下载安装包](https://github.com/qian491/spinningmist/releases/tag/v0.11.0) · [全部发布](https://github.com/qian491/spinningmist/releases)
+**当前最新版：v0.11.1** · [下载安装包](https://github.com/qian491/spinningmist/releases/tag/v0.11.1) · [全部发布](https://github.com/qian491/spinningmist/releases)
 
 > 本仓库是发布仓库：根目录只保留 `README.md`，源码在 `源代码/`，使用与设计文档在 `docs/`，安装包只放在 GitHub Releases。
 
-## v0.11.0 更新重点
+## v0.11.1 更新重点
 
-- **Live2D Lite 人物卡纸偶**：新建、克隆、导入或首次打开项目时，就按 `character.json` 的发色、发型、瞳色、服装、标志物与气质生成 600×820 的四层矢量纸偶；支持呼吸、眨眼、眼神跟随、说话口型、六种表情，并可导出 SVG / rig JSON。改人物卡会自动换装重建。不需要联网绘图模型或外部编辑器。
-- **共享模型资源 FIFO 闸门**：本地文本模型与向量模型按真实单槽容量排队；同一项目的短剧工坊、配音、拆层、剪映、动态漫画渲染遇到章节生成时会公平等待，不再直接报错；章节生成请求遇到项目锁被占用时进入队列且不丢失；自动推进看到其他任务等待会触发资源礼让刹车。
-- **自动推进 · 刹车点**：创作控制顶部直接设置最多轮数、每几轮刹车、最多新写字数与最多分钟；默认每完成 1 轮停在刹车点，必须手动「确认并继续」。暂停/停止在当前轮完整保存后生效，排队未开始的任务可立即撤回，出错自动刹车不重试。
-- **验证**：224 项测试通过；真实无头 Edge 验收 Live2D 动画/表情/口型、自动推进暂停与继续、静态资源与零 JS 异常。
-- **延续全功能**：动态漫画与 H.264/AAC MP4、项目音乐库、成片渲染 10×、真 5 轨自动拆层、日语配音、短剧工坊 2.0、地形 3DGS 2.0、独立审查容错 2.0 与全部长线创作能力。
+- **Live2D HD 高保真模型批量生成**：在 app 里把分层 PSD 自动绑定为真 Cubism `.moc3`，并生成 model3/physics3/motions/textures 与 manifest QA。
+- **原画 → 本地 30 步 See-through → PSD → .moc3**：同一个 `/live2d-hd/batch` API/按钮支持 `from_source`，可用原画自动生成 PSD 后继续 HD 绑定。
+- **本地 S30 工具链**：可恢复逐步 checkpoint、资源 guard、x0 f32 no-tiling VAE 解码、TransparentVAE 8aug median、v2 帽冠修复与坏鼻去除。
+- **资源调优**：内存余量允许时自适应 72MiB 权重缓存；trim 降到每2次量化前向；解码 sidecar 2线程。
+- **延续全功能**：Live2D Lite 人物卡、共享模型资源 FIFO、自动推进刹车点、动态漫画、音乐库、配音、地形 3DGS 等 v0.11.0 功能全部保留。
 
 ## 最新安装包
 
-- 文件：[SpinningMist-Setup-0.11.0.exe](https://github.com/qian491/spinningmist/releases/download/v0.11.0/SpinningMist-Setup-0.11.0.exe)
+- 文件：[SpinningMist-Setup-0.11.1.exe](https://github.com/qian491/spinningmist/releases/download/v0.11.1/SpinningMist-Setup-0.11.1.exe)
 - 平台：**Windows ARM64**（x64 Windows 需要另行构建）
-- 大小：405,598,039 字节（约 386.8 MiB）
-- SHA-256：`b3471a90f49455ba2a61b3329b845dc8b19ac60e692fa7be3392fdee86581c90`
-- 校验：[SHA256SUMS.txt](https://github.com/qian491/spinningmist/releases/download/v0.11.0/SHA256SUMS.txt)
+- 大小：409,667,626 字节（约 390.7 MiB）
+- SHA-256：`28ca2266c919d42f5c5a9a5e1274fb9cdf2b073505accc2fae3b1e40a314885c`
+- 校验：[SHA256SUMS.txt](https://github.com/qian491/spinningmist/releases/download/v0.11.1/SHA256SUMS.txt)
 - 安装到 `%LOCALAPPDATA%\Programs\llama-ccp`；升级/卸载会保留 `backend\projects` 中的作品数据。
 - 安装程序未做商业代码签名，Windows SmartScreen 可能提示；选择“更多信息 → 仍要运行”，或用 `安装包\SHA256SUMS.txt` 核对 SHA-256。
 - 安装包不包含大型 GGUF、私人作品或 API Key。首次启动后可在「模型中心 → 模型下载」下载生成/嵌入模型，或配置 OpenAI 兼容的云端 API。
@@ -90,5 +90,5 @@ python -X utf8 -m unittest discover -s tests -v
 ## GitHub
 
 - 仓库：<https://github.com/qian491/spinningmist>
-- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.11.0>
+- 最新发布：<https://github.com/qian491/spinningmist/releases/tag/v0.11.1>
 - 上一版：<https://github.com/qian491/spinningmist/releases/tag/v0.10.0>
