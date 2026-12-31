@@ -1071,3 +1071,16 @@ button.status-item:hover { background: #2a2d2e; }
   .live2d-head-actions { justify-content: flex-start; }
   .l2d-stage { height: min(60vh, 520px); }
 }
+
+/* High-fidelity Cubism models embedded in the same studio. */
+.live2d-kicker.hd { color: #e0b96e; }
+.l2d-quality-tag { flex: none; padding: 1px 5px; border: 1px solid #405260; border-radius: 2px; color: #8095a5; font: 9px/1.5 Consolas, "Microsoft YaHei UI", monospace; letter-spacing: .04em; }
+.l2d-quality-tag.hd { border-color: #b08a4e; background: rgba(176, 138, 78, .16); color: #f0d59a; }
+.l2d-quality-tag.lite { opacity: .78; }
+.l2d-stage-card-hd { border-color: #5b4b36; }
+.l2d-stage-hd { cursor: crosshair; }
+.l2d-hd-frame { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; border: 0; background: transparent; }
+.l2d-profile-card-hd { border-color: #554a3b; background: #23272c; }
+.l2d-motion-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 7px 0; }
+.l2d-motion-chips .l2d-chip { padding: 1px 5px; font-size: 9.5px; }
+.live2d-head-actions a.vsc-btn { display: inline-flex; align-items: center; text-decoration: none; }

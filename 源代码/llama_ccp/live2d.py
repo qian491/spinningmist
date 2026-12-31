@@ -27,9 +27,11 @@ from .config import CHARACTER_CARD_FILENAME, list_character_card_paths, load_cha
 
 ENGINE = "spinning-mist-live2d-lite-v1"
 LIVE2D_DIR = "live2d"
+LIVE2D_HD_DIR = "live2d_hd"
 INDEX_FILE = "index.json"
 MODEL_FILE = "model.json"
 SVG_FILE = "character.svg"
+HD_MANIFEST_FILE = "manifest.json"
 EXPRESSIONS = ["neutral", "smile", "stern", "sad", "surprised", "think"]
 EXPRESSION_LABELS = {
     "neutral": "自然", "smile": "微笑", "stern": "严肃",
@@ -923,3 +925,67 @@ def model_asset_path(project_dir: str | Path, dirname: str, filename: str = SVG_
     except ValueError:
         return None
     return candidate if candidate.is_file() else None
+
+
+def list_live2d_hd(project_dir: str | Path, *, name: str | None = None) -> list[dict[str, Any]]:
+    """List installed high-fidelity Cubism bundles for a project.
+
+    A bundle lives at ``live2d_hd/<id>/`` and contains a real ``.moc3``,
+    ``*.model3.json``, textures, physics, motions and a small ``manifest.json``.
+    The studio prefers these models whenever present; the Lite paper puppet is
+    only used for characters that do not have an HD bundle yet.
+    """
+    root = Path(project_dir).resolve() / LIVE2D_HD_DIR
+    if not root.is_dir():
+        return []
+    found: list[dict[str, Any]] = []
+    for manifest_path in sorted(root.glob(f"*/{HD_MANIFEST_FILE}")):
+        folder = manifest_path.parent
+        try:
+            manifest = read_json(manifest_path)
+        except Exception:
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        character = str(manifest.get("character") or manifest.get("name") or "").strip()
+        if not character or (name and character != name):
+            continue
+        model_file = str(manifest.get("model_file") or "").strip()
+        moc_file = str(manifest.get("moc_file") or "").strip()
+        if not model_file or not moc_file:
+            continue
+        model_path = (folder / model_file).resolve()
+        moc_path = (folder / moc_file).resolve()
+        try:
+            model_path.relative_to(folder)
+            moc_path.relative_to(folder)
+        except ValueError:
+            continue
+        if not model_path.is_file() or not moc_path.is_file():
+            continue
+        motion_groups: list[str] = []
+        try:
+            model3 = read_json(model_path)
+            motion_groups = [str(key) for key in (model3.get("FileReferences", {}).get("Motions") or {}).keys()]
+        except Exception:
+            motion_groups = [str(key) for key in (manifest.get("motion_groups") or [])]
+        found.append({
+            "available": True,
+            "id": folder.name,
+            "name": character,
+            "engine": str(manifest.get("engine") or "live2d-cubism-5"),
+            "model_file": model_file,
+            "moc_file": moc_file,
+            "moc_bytes": moc_path.stat().st_size,
+            "part_count": int(manifest.get("part_count") or 0),
+            "parameter_count": int(manifest.get("parameter_count") or 0),
+            "motion_count": int(manifest.get("motion_count") or len(motion_groups)),
+            "motion_groups": motion_groups,
+            "physics": bool(manifest.get("physics", True)),
+            "auto_rig": str(manifest.get("auto_rig") or manifest.get("pipeline") or ""),
+            "quality": str(manifest.get("quality") or "high-fidelity auto-rig"),
+            "generated_at": str(manifest.get("generated_at") or ""),
+            "source": str(manifest.get("source") or ""),
+            "files": int(manifest.get("files") or 0),
+        })
+    return found

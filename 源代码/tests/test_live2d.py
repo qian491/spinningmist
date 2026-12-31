@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -205,6 +206,71 @@ class Live2DWebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("resources", resources)
         self.assertIn("project_gates", resources)
+
+    def test_hd_cubism_bundle_is_exposed_and_served(self):
+        self._json("/api/library/create", "POST", {"name": "hd_cast", "title": "高保真测试", "template": "mist_harbor"})
+        project = self.root / "projects" / "hd_cast"
+        hd = project / "live2d_hd" / "linwu"
+        hd.mkdir(parents=True)
+        (hd / "linwu.model3.json").write_text(json.dumps({
+            "Version": 3,
+            "FileReferences": {"Moc": "linwu.moc3", "Motions": {"Idle": [], "Smile": [], "Talk": []}},
+        }, ensure_ascii=False), encoding="utf-8")
+        (hd / "linwu.moc3").write_bytes(b"MOC3" + b"\x00" * 28)
+        (hd / "manifest.json").write_text(json.dumps({
+            "schema": 1, "character": "林雾", "engine": "Live2D Cubism 5",
+            "model_file": "linwu.model3.json", "moc_file": "linwu.moc3",
+            "part_count": 24, "parameter_count": 31, "motion_count": 3,
+            "physics": True, "auto_rig": "image2live2d native_moc_writer",
+        }, ensure_ascii=False), encoding="utf-8")
+
+        status, detail = self._json("/api/projects/hd_cast")
+        self.assertEqual(detail["live2d"]["hd_count"], 1)
+        self.assertEqual(detail["live2d"]["count"], 4)
+        status, payload = self._json("/api/projects/hd_cast/live2d")
+        self.assertEqual(payload["hd_count"], 1)
+        lin = next(item for item in payload["models"] if item["name"] == "林雾")
+        shen = next(item for item in payload["models"] if item["name"] == "沈砚")
+        self.assertTrue(lin["hd"]["available"])
+        self.assertEqual(lin["hd"]["part_count"], 24)
+        self.assertEqual(lin["hd"]["parameter_count"], 31)
+        self.assertEqual(lin["hd"]["motion_groups"], ["Idle", "Smile", "Talk"])
+        self.assertFalse(shen["hd"]["available"])
+
+        status, hd_payload = self._json("/api/projects/hd_cast/live2d-hd?name=" + urllib.parse.quote("林雾"))
+        self.assertEqual(status, 200)
+        self.assertEqual(hd_payload["count"], 1)
+        model_url = hd_payload["models"][0]["model_url"]
+        self.assertIn("/live2d-hd-file/linwu/linwu.model3.json", model_url)
+        with urllib.request.urlopen(self.base + model_url, timeout=10) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/json")
+            self.assertEqual(json.loads(response.read().decode("utf-8"))["Version"], 3)
+        moc_url = model_url.rsplit("/", 1)[0] + "/linwu.moc3"
+        with urllib.request.urlopen(self.base + moc_url, timeout=10) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/octet-stream")
+            self.assertEqual(response.read(4), b"MOC3")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(self.base + "/api/projects/hd_cast/live2d-hd-file/" + urllib.parse.quote("../settings.json", safe=""), timeout=10)
+        self.assertEqual(caught.exception.code, 400)
+
+        with urllib.request.urlopen(self.base + "/ide/live2d-ui.js", timeout=10) as response:
+            self.assertIn("buildLive2dHdPane", response.read().decode("utf-8"))
+        for asset in ("/hd/player.html", "/hd/player.js", "/hd/vendor/pixi.min.js", "/hd/vendor/cubism4.min.js", "/hd/vendor/live2dcubismcore.min.js"):
+            with urllib.request.urlopen(self.base + asset, timeout=10) as response:
+                self.assertEqual(response.status, 200)
+
+    def test_live2d_hd_scan_skips_incomplete_bundles(self):
+        project = self.root / "projects" / "scan_cast"
+        hd = project / "live2d_hd" / "broken"
+        hd.mkdir(parents=True)
+        (hd / "manifest.json").write_text(json.dumps({
+            "character": "坏模型", "model_file": "missing.model3.json", "moc_file": "missing.moc3",
+        }), encoding="utf-8")
+        self.assertEqual(live2d.list_live2d_hd(project), [])
+        (hd / "manifest.json").write_text(json.dumps({
+            "character": "穿越模型", "model_file": "../../settings.json", "moc_file": "x.moc3",
+        }), encoding="utf-8")
+        self.assertEqual(live2d.list_live2d_hd(project), [])
 
 
 if __name__ == "__main__":

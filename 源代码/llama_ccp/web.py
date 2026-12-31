@@ -91,6 +91,11 @@ IDE_STATIC_FILES = {
     "ide/theme.css": "text/css",
     "ide/icon.svg": "image/svg+xml",
     "ide/icon-128.png": "image/png",
+    "hd/player.html": "text/html",
+    "hd/player.js": "application/javascript",
+    "hd/vendor/live2dcubismcore.min.js": "application/javascript",
+    "hd/vendor/pixi.min.js": "application/javascript",
+    "hd/vendor/cubism4.min.js": "application/javascript",
 }
 LIBRARY_TEMPLATES = [
     {
@@ -289,6 +294,9 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.active_jobs: dict[str, GenerationJob] = {}
         self.jobs: dict[str, GenerationJob] = {}
         self.job_queues: dict[str, list[GenerationJob]] = {}
+        # Local high-fidelity Live2D batch generator (POST /live2d-hd/batch).
+        self.live2d_hd_batch_lock = threading.Lock()
+        self.live2d_hd_batch_last: dict[str, dict[str, Any]] = {}
         self.deferred_actions: dict[str, list[dict[str, Any]]] = {}
         self.state_locks: dict[str, threading.RLock] = {}
         self.scheduler_lock = threading.Lock()
@@ -1937,8 +1945,10 @@ class WorkbenchServer(ThreadingHTTPServer):
         engine = self.engine(pid)
         try:
             live2d_info = live2d_mod.ensure_live2d_project(self.registry[pid])
+            live2d_hd_count = len(live2d_mod.list_live2d_hd(self.registry[pid]))
         except Exception as exc:
             live2d_info = {"ok": False, "count": 0, "models": [], "rebuilt": 0, "error": f"{type(exc).__name__}: {exc}"}
+            live2d_hd_count = 0
         state = engine.state
         world = asdict(engine.project)
         characters = [asdict(character) for character in engine.characters]
@@ -2012,6 +2022,7 @@ class WorkbenchServer(ThreadingHTTPServer):
                 "ok": bool(live2d_info.get("ok", True)),
                 "engine": live2d_mod.ENGINE,
                 "count": int(live2d_info.get("count") or 0),
+                "hd_count": live2d_hd_count,
                 "rebuilt": int(live2d_info.get("rebuilt") or 0),
                 "models": live2d_info.get("models") or [],
                 "error": live2d_info.get("error") or "",
@@ -2023,7 +2034,197 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise ConfigError("项目不存在")
         if force and name and not any(character.name == name for character in self.engine(pid).characters):
             raise ConfigError(f"角色不存在：{name}")
-        return live2d_mod.live2d_payload(self.registry[pid], name=name, force=force)
+        payload = live2d_mod.live2d_payload(self.registry[pid], name=name, force=force)
+        hd_models = {item["name"]: item for item in live2d_mod.list_live2d_hd(self.registry[pid])}
+        for item in payload.get("models", []):
+            hd = hd_models.get(item["name"])
+            if hd is not None:
+                item["hd"] = {
+                    **hd,
+                    "model_url": f"/api/projects/{quote(pid)}/live2d-hd-file/{quote(hd['id'])}/{quote(hd['model_file'])}",
+                }
+            else:
+                item["hd"] = {"available": False}
+        payload["hd_count"] = sum(1 for item in payload.get("models", []) if (item.get("hd") or {}).get("available"))
+        return payload
+
+    def live2d_hd_payload(self, pid: str, name: str | None = None) -> dict[str, Any]:
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        models: list[dict[str, Any]] = []
+        for item in live2d_mod.list_live2d_hd(self.registry[pid], name=name):
+            models.append({
+                **item,
+                "model_url": f"/api/projects/{quote(pid)}/live2d-hd-file/{quote(item['id'])}/{quote(item['model_file'])}",
+            })
+        return {"ok": True, "models": models, "count": len(models)}
+
+    def live2d_hd_asset_path(self, pid: str, relative: str) -> tuple[Path, str]:
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        root = (self.registry[pid] / live2d_mod.LIVE2D_HD_DIR).resolve()
+        candidate = (root / unquote(relative).lstrip("/")).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError as exc:
+            raise ConfigError("高保真模型文件路径无效") from exc
+        if not candidate.is_file():
+            raise ConfigError("高保真模型文件不存在：" + relative)
+        mime = mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
+        if candidate.suffix == ".moc3":
+            mime = "application/octet-stream"
+        elif candidate.suffix in (".json", ".motion3.json", ".model3.json"):
+            mime = "application/json"
+        return candidate, mime
+
+    def live2d_hd_batch_status(self, pid: str) -> dict[str, Any]:
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        with self.live2d_hd_batch_lock:
+            state = copy.deepcopy(self.live2d_hd_batch_last.get(pid) or {})
+        if not state:
+            return {"ok": True, "status": "idle"}
+        return {"ok": True, **state}
+
+    def live2d_hd_batch_start(self, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Start the local PSD -> image2live2d -> .moc3 batch in a background thread."""
+        from . import live2d_hd_batch as hd_batch
+        if pid not in self.registry:
+            raise ConfigError("项目不存在")
+        base = self.registry[pid]
+        from_source = bool(payload.get("from_source", False))
+        regenerate_psd = bool(payload.get("regenerate_psd", False))
+        try:
+            s30_steps = int(payload.get("steps") or 30)
+            s30_resolution = int(payload.get("resolution") or 512)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("steps/resolution 必须是整数") from exc
+        with self.live2d_hd_batch_lock:
+            cur = self.live2d_hd_batch_last.get(pid) or {}
+            if cur.get("status") == "running":
+                raise ConfigError("高保真HD批量生成正在进行中，请等待完成")
+
+        names_raw = payload.get("names")
+        if names_raw is None:
+            only = None
+        elif isinstance(names_raw, str):
+            only = [part.strip() for part in names_raw.replace("，", ",").split(",") if part.strip()]
+        elif isinstance(names_raw, list):
+            only = [str(part).strip() for part in names_raw if str(part).strip()]
+        else:
+            raise ConfigError("names 应该是角色名列表")
+        if only:
+            known = set(hd_batch.character_names(base))
+            unknown = [name for name in only if name not in known]
+            if unknown:
+                raise ConfigError("角色不存在：" + "，".join(unknown))
+            only = list(dict.fromkeys(only))
+        else:
+            only = None
+
+        psd_raw = payload.get("psd_root")
+        if psd_raw:
+            psd_root: Path | None = Path(str(psd_raw)).expanduser()
+            if psd_root is not None and not psd_root.is_absolute():
+                psd_root = (base / psd_root).resolve()
+        else:
+            candidate = base / "live2d_hd_psd"
+            psd_root = candidate if (candidate.is_dir() or from_source) else None
+        if psd_root is not None and not psd_root.is_dir():
+            raise ConfigError("高保真 PSD 目录不存在：" + str(psd_root))
+
+        force = bool(payload.get("force", False))
+        dry_run = bool(payload.get("dry_run", False))
+        try:
+            limit = int(payload["limit"]) if payload.get("limit") is not None else None
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("limit 必须是整数") from exc
+        state: dict[str, Any] = {
+            "ok": True,
+            "job_id": "hd-batch-" + uuid.uuid4().hex[:12],
+            "status": "running",
+            "started_at": time.time(),
+            "only": only or [],
+            "from_source": from_source,
+            "regenerate_psd": regenerate_psd,
+            "steps": s30_steps,
+            "resolution": s30_resolution,
+            "force": force,
+            "dry_run": dry_run,
+            "psd_root": str(psd_root) if psd_root is not None else "",
+            "counts": {},
+            "tasks": [],
+            "message": "高保真HD批量生成已开始",
+        }
+        with self.live2d_hd_batch_lock:
+            self.live2d_hd_batch_last[pid] = state
+
+        def worker() -> None:
+            updated = dict(state)
+            try:
+                hd_batch.ensure_runtime()
+                effective_only = only
+                source_map_for_run = None
+                if from_source:
+                    from . import local_s30_bridge as s30_bridge
+                    sm_raw = payload.get("source_map")
+                    if sm_raw:
+                        sm_path = Path(str(sm_raw)).expanduser()
+                        if not sm_path.is_absolute():
+                            sm_path = (base / sm_path).resolve()
+                    else:
+                        sm_path = base / "live2d_hd_psd" / "source_map.json"
+                        if not sm_path.is_file():
+                            sm_path = None
+                    source_map_for_run = sm_path
+                    chosen, _ = hd_batch.resolve_sources(base, sm_path)
+                    overrides = payload.get("sources")
+                    if isinstance(overrides, dict):
+                        chosen.update({str(k): str(v) for k, v in overrides.items() if str(v).strip()})
+                    targets = list(only) if only else [n for n in hd_batch.character_names(base) if n in chosen]
+                    if not targets:
+                        raise RuntimeError("没有可用的原画源；请用 sources 或 live2d_hd_psd/source_map.json 指定")
+                    if psd_root is None:
+                        raise RuntimeError("没有可用的 PSD 输出目录")
+                    Path(psd_root).mkdir(parents=True, exist_ok=True)
+                    for nm in targets:
+                        src = chosen.get(nm)
+                        if not src:
+                            raise RuntimeError(f"角色 {nm} 没有原画源；可用 sources 指定")
+                        psd_file = Path(psd_root) / f"{nm}.psd"
+                        if regenerate_psd or not psd_file.is_file():
+                            slug = hd_batch.slug_for(nm, hd_batch.existing_hd_by_name(base))
+                            wd = s30_bridge.work_dir_for(slug)
+                            s30_bridge.generate_psd(
+                                source_path=Path(src), name=nm, out_psd=psd_file, work_dir=wd,
+                                steps=s30_steps, resolution=s30_resolution,
+                                log_path=wd / "s30_local.log",
+                            )
+                    effective_only = targets
+                report = hd_batch.run_batch(
+                    project_dir=base, only=effective_only, force=force, psd_root=psd_root,
+                    source_map=source_map_for_run, limit=limit, dry_run=dry_run,
+                )
+                counts = report.get("counts") or {}
+                updated.update({
+                    "status": "done_with_errors" if counts.get("failed") else "done",
+                    "finished_at": time.time(), "counts": counts,
+                    "tasks": report.get("tasks") or [],
+                    "message": "高保真HD批量生成完成",
+                })
+            except Exception as exc:  # keep the HTTP status observable in the UI
+                import traceback
+                traceback.print_exc()
+                updated.update({
+                    "status": "failed", "finished_at": time.time(),
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "message": "高保真HD批量生成失败",
+                })
+            with self.live2d_hd_batch_lock:
+                self.live2d_hd_batch_last[pid] = updated
+
+        threading.Thread(target=worker, name=f"llama-ccp-live2d-hd-batch-{pid}", daemon=True).start()
+        return dict(state)
 
     def resources_payload(self) -> dict[str, Any]:
         snapshot = self.resources.snapshot()
@@ -4789,8 +4990,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             if path in ("/ide", "/ide/"):
                 return self._serve_static("ide/index.html")
-            if path in ("/ide/app.js", "/ide/comic-ui.js", "/ide/gallery-ui.js", "/ide/dynamic-comic-ui.js", "/ide/music-library-ui.js", "/ide/live2d-ui.js", "/ide/automation-ui.js", "/ide/terrain-visual.js", "/ide/style.css", "/ide/theme.css", "/ide/icon.svg", "/ide/icon-128.png"):
-                return self._serve_static(path.lstrip("/"))
+            if unquote(path.lstrip("/")) in IDE_STATIC_FILES:
+                return self._serve_static(unquote(path.lstrip("/")))
             if path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
@@ -4840,6 +5041,25 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, self.server.music_library_payload(pid))
                 if pid is not None and pid in self.server.registry and rest == ["models"]:
                     return self._send_json(200, self.server.models_payload(pid))
+                if pid is not None and pid in self.server.registry and rest == ["live2d-hd"]:
+                    name = (parse_qs(parsed.query).get("name") or [None])[0] or None
+                    return self._send_json(200, self.server.live2d_hd_payload(pid, name))
+                if pid is not None and pid in self.server.registry and rest == ["live2d-hd", "batch"]:
+                    return self._send_json(200, self.server.live2d_hd_batch_status(pid))
+                if pid is not None and pid in self.server.registry and rest and rest[0] == "live2d-hd-file" and len(rest) >= 2:
+                    asset_path, asset_mime = self.server.live2d_hd_asset_path(pid, "/".join(rest[1:]))
+                    data = asset_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", asset_mime)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(data)
+                    except (BrokenPipeError, ConnectionAbortedError):
+                        pass
+                    return
                 if pid is not None and pid in self.server.registry and rest == ["live2d"]:
                     name = (parse_qs(parsed.query).get("name") or [None])[0] or None
                     return self._send_json(200, self.server.live2d_payload(pid, name))
@@ -5012,6 +5232,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if rest == ["live2d", "rebuild"]:
                     name = str(payload.get("name") or "").strip() or None
                     return self._send_json(200, self.server.live2d_payload(pid, name, force=True))
+                if rest == ["live2d-hd", "batch"]:
+                    return self._send_json(200, self.server.live2d_hd_batch_start(pid, payload))
                 if rest and rest[0] == "auto-run" and len(rest) == 2 and rest[1] in ("start", "pause", "resume", "stop"):
                     action = rest[1]
                     if action == "start":
